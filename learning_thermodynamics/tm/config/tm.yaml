@@ -11,10 +11,10 @@ file_prefix: "Unweighted_d=2_t=100_b=0.0001_learn=0.000100_"
 file_suffix: "_mean_representation0.npy"
 
 # --- conditions ---
-# Temperature is the active condition (read from tm_manifest.json). Pressure
-# defaults to 0; set a {temp: pressure} map in the SPIB prep config to vary it.
-scaled_temperature_min: 1
-scaled_temperature_max: 15
+# Added NaCl (mM) from tm_manifest.json sets the coordinate mean.
+fixed_prior_variance: 1.0
+salt_tilt_min: -1.0
+salt_tilt_max: 1.0
 perturb_scale: 0.0
 strict: true             # true = hard-fail on any missing manifest file (DEFAULT, ensures
                          #        the complete dataset is used); false = skip missing with a warning

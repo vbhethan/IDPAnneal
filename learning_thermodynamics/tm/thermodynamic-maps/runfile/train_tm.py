@@ -65,7 +65,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-frames", type=int, default=None)
     parser.add_argument("--scaled-temperature-min", type=float, default=1.0)
     parser.add_argument("--scaled-temperature-max", type=float, default=15.0)
-    parser.add_argument("--perturb-scale", type=float, default=5e-2)
+    parser.add_argument("--fixed-prior-variance", type=float, default=1.0)
+    parser.add_argument("--salt-tilt-min", type=float, default=-1.0)
+    parser.add_argument("--salt-tilt-max", type=float, default=1.0)
+    parser.add_argument("--perturb-scale", type=float, default=None)
     parser.add_argument("--epochs", type=int, default=50)
     parser.add_argument("--checkpoint-interval", type=int, default=0,
                         help="save <id>_<epoch>.pt every N epochs (0 = only "
@@ -80,7 +83,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--checkpoint-id", default="model")
     parser.add_argument("--manifest", type=Path, default=None,
                         help="SPIB tm_manifest.json; when given, the dataset is "
-                             "built from it (explicit file->temperature map) "
+                             "built from it (fixed temperature and salt_mM by trajectory) "
                              "instead of the positional traj<index> layout")
     parser.add_argument("--no-strict", dest="strict", action="store_false",
                         help="with --manifest: skip missing files with a warning "
@@ -93,6 +96,8 @@ def parse_args() -> argparse.Namespace:
     )
 
     args = parser.parse_args()
+    if args.perturb_scale is None:
+        args.perturb_scale = 0.0 if args.manifest else 5e-2
     validate_args(parser, args)
     return args
 
@@ -129,21 +134,16 @@ def seed_everything(seed: int) -> None:
 
 
 def build_dataset(args: argparse.Namespace) -> NumpyTrajectoryDataset:
-    """Construct the shared NumPy thermodynamic-grid dataset.
-
-    If --manifest is given, build from the SPIB tm_manifest.json (explicit
-    file->temperature->pressure map; temperature active, pressure default 0),
-    which is the robust SPIB-driven path. Otherwise use the positional layout.
-    """
-
+    """Use salt tilting for SPIB manifests and retain the standalone grid interface."""
     if args.manifest is not None:
         return NumpyTrajectoryDataset.from_manifest(
             manifest_path=args.manifest,
             data_dir=args.data_dir,
             file_prefix=args.file_prefix,
             file_suffix=args.file_suffix,
-            scaled_temperature_min=args.scaled_temperature_min,
-            scaled_temperature_max=args.scaled_temperature_max,
+            fixed_prior_variance=args.fixed_prior_variance,
+            salt_tilt_min=args.salt_tilt_min,
+            salt_tilt_max=args.salt_tilt_max,
             perturb_scale=args.perturb_scale,
             max_frames=args.max_frames,
             strict=args.strict,

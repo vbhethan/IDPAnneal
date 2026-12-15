@@ -1,6 +1,6 @@
 # IDPAnneal
 
-> This branch replaces the original multi-temperature MD step with a fixed-temperature [NaCl scan](multitemp_aamd/README.md). AMINO and SPIB support the salt scan. ThermoMaps and stage 5 still expect temperature scans.
+> This branch replaces the original multi-temperature MD step with a fixed-temperature [NaCl scan](multitemp_aamd/README.md). AMINO, SPIB and ThermoMaps training support the salt scan. Stage 5 still expects temperature scans and needs to be updated.
 
 IDPAnneal is an end-to-end framework for predicting temperature-dependent,
 state-resolved ensembles of intrinsically disordered proteins (IDPs). The
@@ -286,7 +286,7 @@ complete reference; the keys most often tuned per system are:
 - **AMINO** — the number of collective variables and order parameters
 - **SPIB** — the lag time, latent dimension, and information-bottleneck strength
   (which sets the number of metastable states)
-- **ThermoMaps** — training epochs and the temperature-conditioning range
+- **ThermoMaps** — training epochs, fixed prior variance and salt tilt range
 - **Generation** — which temperatures to generate at and how many samples
 
 

@@ -71,5 +71,4 @@ The manifest records `condition` as `salt_concentration` and copies
 `traj` index to `center`, `salt_mM` and the AMINO input basename (`file`).
 The index follows `config.ini` and identifies the promoted model's
 `traj<k>_mean_representation0.npy` using the prefix in `promoted.json`.
-Concentrations stay in physical units. The ThermoMaps loader still needs
-to be adapted to this manifest before training on the salt scan.
+ThermoMaps maps these concentrations to prior means during training.

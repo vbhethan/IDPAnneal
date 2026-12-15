@@ -7,7 +7,7 @@ landscape from module 3.
 |-------|-----------|------|
 | AMINO | `amino/` | Reduce the pairwise-distance features into a small, non-redundant set of order parameters. |
 | SPIB | `spib/` | Learn a reaction coordinate and metastable states from those order parameters. |
-| ThermoMaps (TM) | `tm/` | Train a temperature-conditioned generative model over the reaction-coordinate space. |
+| ThermoMaps (TM) | `tm/` | Train a salt-conditioned generative model over the reaction-coordinate space. |
 
 The TM stage trains the model only. Generating new ensembles from it, and
 mapping them back to structures, is module 5 (generation and backmapping). The

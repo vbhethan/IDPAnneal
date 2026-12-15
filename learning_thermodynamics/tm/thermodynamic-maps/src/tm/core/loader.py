@@ -1,4 +1,4 @@
-"""NumPy trajectory loading for the expTM temperature-pressure grid."""
+"""NumPy trajectory loading for expTM salt scans and positional thermodynamic grids."""
 
 from __future__ import annotations
 
@@ -105,20 +105,45 @@ def expand_conditions(
 
 
 
-def load_manifest(manifest_path: str | Path) -> list[dict]:
-    """Read the SPIB -> TM manifest (tm_manifest.json) that the SPIB prep stage
-    writes. It is the explicit, authoritative file->temperature(->pressure) map,
-    so TM consumes it instead of re-deriving identity from filenames or position.
+def scale_salt(salt_mM, source_min, source_max, tilt_min=-1.0, tilt_max=1.0):
+    """Map added NaCl (mM) to the Gaussian mean using the training range."""
+    if not np.isfinite([source_min, source_max, tilt_min, tilt_max]).all():
+        raise ValueError("Salt and tilt bounds must be finite")
+    if source_min < 0 or source_max < source_min or tilt_max <= tilt_min:
+        raise ValueError("Expected nonnegative ordered salt bounds and salt_tilt_min < salt_tilt_max")
+    salt = np.asarray(salt_mM, dtype=np.float64)
+    if not np.isfinite(salt).all() or np.any(salt < 0):
+        raise ValueError("salt_mM must be finite and nonnegative")
+    if source_min == source_max:
+        if np.any(salt != source_min):
+            raise ValueError("Cannot infer a new tilt from a single training concentration")
+        mean = np.zeros_like(salt)
+    else:
+        mean = tilt_min + (tilt_max - tilt_min) * (salt - source_min) / (source_max - source_min)
+    return mean.item() if mean.ndim == 0 else mean
 
-    Returns a list of {"traj": int, "temp": float, "pressure": float,
-    "file": str} entries, ordered by SPIB trajectory index.
-    """
-    manifest_path = Path(manifest_path)
-    with open(manifest_path) as fh:
-        data = json.load(fh)
-    entries = data["trajectories"] if isinstance(data, dict) else data
-    entries = sorted(entries, key=lambda e: int(e["traj"]))
-    return entries
+
+def load_manifest(manifest_path):
+    """Validate physical conditions before matching SPIB trajectory indices."""
+    data = json.loads(Path(manifest_path).read_text())
+    if not isinstance(data, dict) or data.get("condition") != "salt_concentration":
+        raise ValueError("Expected a salt_concentration manifest from SPIB preparation")
+    temp = data.get("temperature_K")
+    if type(temp) not in (int, float) or not np.isfinite(temp) or temp <= 0:
+        raise ValueError("temperature_K must be finite and positive")
+    entries = data.get("trajectories")
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("Manifest must contain trajectories")
+    seen = set()
+    for entry in entries:
+        index = entry.get("traj")
+        if type(index) is not int or index < 0 or index in seen:
+            raise ValueError(f"Invalid or duplicate SPIB trajectory index: {index}")
+        seen.add(index)
+        salt = entry.get("salt_mM")
+        if type(salt) not in (int, float) or not np.isfinite(salt) or salt < 0:
+            raise ValueError(f"Trajectory {index} requires finite nonnegative salt_mM")
+    return data
 
 
 class NumpyTrajectoryDataset(Dataset):
@@ -193,91 +218,69 @@ class NumpyTrajectoryDataset(Dataset):
         data_dir: str | Path,
         file_prefix: str,
         file_suffix: str,
-        scaled_temperature_min: float = 1.0,
-        scaled_temperature_max: float = 15.0,
+        fixed_prior_variance: float = 1.0,
+        salt_tilt_min: float = -1.0,
+        salt_tilt_max: float = 1.0,
         perturb_scale: float = 0.0,
         max_frames: int | None = None,
         strict: bool = True,
     ) -> "NumpyTrajectoryDataset":
-        """Build the dataset from the SPIB tm_manifest.json (the explicit
-        file->temperature->pressure contract), instead of a positional
-        traj<index> layout. Temperature is the active condition; pressure
-        defaults to 0 and is honored if the manifest sets it.
+        """Load a fixed-temperature salt scan using the promoted SPIB representations."""
+        manifest = load_manifest(manifest_path)
+        if manifest.get("spib_prefix") not in (None, file_prefix):
+            raise ValueError("Manifest spib_prefix disagrees with the requested SPIB model")
+        if not np.isfinite(fixed_prior_variance) or fixed_prior_variance <= 0:
+            raise ValueError("fixed_prior_variance must be finite and positive")
+        if not np.isfinite(perturb_scale) or perturb_scale < 0:
+            raise ValueError("perturb_scale must be finite and nonnegative")
+        if max_frames is not None and max_frames <= 0:
+            raise ValueError("max_frames must be positive")
 
-        strict=False skips manifest entries whose file is missing (tolerant of
-        uneven MD coverage); strict=True raises on any missing file.
-        """
-        entries = load_manifest(manifest_path)
-        temps = [float(e["temp"]) for e in entries]
-        press = [float(e.get("pressure", 0) or 0) for e in entries]
-        # one "condition" per trajectory, one trajectory per condition
         inst = cls.__new__(cls)
         inst.data_dir = Path(data_dir)
         inst.file_prefix = file_prefix
         inst.file_suffix = file_suffix
-        inst.temperatures_physical = np.asarray(sorted(set(temps)), dtype=np.float64)
-        inst.pressures_physical = np.asarray(sorted(set(press)), dtype=np.float64)
         inst.condition_layout = "manifest"
-        inst.condition_temperatures = np.asarray(temps, dtype=np.float64)
-        inst.condition_pressures = np.asarray(press, dtype=np.float64)
-        inst.trajectories_per_condition = 1
-        inst.scaled_temperature_min = float(scaled_temperature_min)
-        inst.scaled_temperature_max = float(scaled_temperature_max)
-        inst.perturb_scale = float(perturb_scale)
+        inst.temperature_K = manifest["temperature_K"]
+        inst.fixed_prior_variance = fixed_prior_variance
+        inst.salt_tilt_min = salt_tilt_min
+        inst.salt_tilt_max = salt_tilt_max
+        inst.perturb_scale = perturb_scale
         inst.max_frames = max_frames
-        inst._manifest_entries = entries
-        inst._strict = bool(strict)
-        inst._validate_configuration()
-        inst._load_from_manifest()
+        inst._load_from_manifest(manifest["trajectories"], strict)
         return inst
 
-    def _load_from_manifest(self) -> None:
-        """Load trajectories listed in the manifest, each with its explicit
-        (temperature, pressure). Missing files are skipped (strict=False) or
-        raise (strict=True). This is the SPIB-driven path."""
-        temps = self.condition_temperatures
-        press = self.condition_pressures
-        temperature_min = float(temps.min()); temperature_max = float(temps.max())
-        pressure_min = float(press.min()); pressure_max = float(press.max())
-        coordinate_parts, temperature_parts, pressure_parts = [], [], []
-        latent_dim = None
-        kept = 0
-        for e, T, P in zip(self._manifest_entries, temps, press):
-            # prefer the manifest's own file name; else build from prefix/suffix+traj
-            fname = e.get("file") or f"{self.file_prefix}traj{e['traj']}{self.file_suffix}"
-            path = self.data_dir / fname
+    def _load_from_manifest(self, entries, strict):
+        coordinates = []
+        self.trajectories = []
+        for entry in sorted(entries, key=lambda e: e["traj"]):
+            # The manifest's "file" identifies the source AMINO colvar.
+            path = self.trajectory_path(entry["traj"])
             if not path.is_file():
-                # also try the SPIB representation naming (traj<k>) in data_dir
-                alt = self.data_dir / f"{self.file_prefix}traj{e['traj']}{self.file_suffix}"
-                path = alt if alt.is_file() else path
-            if not path.is_file():
-                msg = f"manifest file missing: {path}"
-                if self._strict:
-                    raise FileNotFoundError(msg)
-                print(f"[loader] WARNING skip ({msg})"); continue
-            coords = np.load(path, allow_pickle=False)
-            if coords.ndim != 2:
-                raise ValueError(f"{path} must be (frames, latent_dim), got {coords.shape}")
-            if self.max_frames is not None:
-                coords = coords[: self.max_frames]
-            if len(coords) == 0:
-                raise ValueError(f"{path} contains no frames")
-            if latent_dim is None:
-                latent_dim = coords.shape[1]
-            elif coords.shape[1] != latent_dim:
-                raise ValueError(f"{path} latent dim {coords.shape[1]} != {latent_dim}")
-            st = scale_temperature(T, temperature_min, temperature_max,
-                                   self.scaled_temperature_min, self.scaled_temperature_max)
-            sp = scale_pressure(P, pressure_min, pressure_max)
-            coords = np.asarray(coords, dtype=np.float32)
-            coordinate_parts.append(coords)
-            temperature_parts.append(np.full(len(coords), st, dtype=np.float32))
-            pressure_parts.append(np.full(len(coords), sp, dtype=np.float32))
-            kept += 1
-        if kept == 0:
+                if strict:
+                    raise FileNotFoundError(f"Missing SPIB representation: {path}")
+                print(f"[loader] WARNING skipping missing SPIB representation: {path}")
+                continue
+            coords = np.load(path, allow_pickle=False)[:self.max_frames]
+            if coords.ndim != 2 or not coords.size or not np.isfinite(coords).all():
+                raise ValueError(f"{path} must contain finite (frames, latent_dim) data")
+            if coordinates and coords.shape[1] != coordinates[0].shape[1]:
+                raise ValueError(f"{path} has inconsistent latent dimension {coords.shape[1]}")
+            coordinates.append(np.asarray(coords, dtype=np.float32))
+            self.trajectories.append(entry)
+        if not coordinates:
             raise RuntimeError("manifest matched no existing trajectory files")
-        print(f"[loader] manifest: loaded {kept}/{len(self._manifest_entries)} trajectories")
-        self._finalize(coordinate_parts, temperature_parts, pressure_parts)
+
+        # Fit the transform only on retained conditions, even in non-strict mode.
+        salts = np.array([e["salt_mM"] for e in self.trajectories], dtype=np.float64)
+        self.training_salts_mM = np.unique(salts)
+        means = scale_salt(salts, salts.min(), salts.max(), self.salt_tilt_min, self.salt_tilt_max)
+        variances = [np.full(len(x), self.fixed_prior_variance, dtype=np.float32) for x in coordinates]
+        tilts = [np.full(len(x), mean, dtype=np.float32) for x, mean in zip(coordinates, means)]
+        print(f"[loader] {len(coordinates)}/{len(entries)} trajectories at {self.temperature_K} K, "
+              f"NaCl (mM)={self.training_salts_mM.tolist()}, variance={self.fixed_prior_variance}")
+        # The expTM trainer calls coordinate variances "temperatures" and means "pressures".
+        self._finalize(coordinates, variances, tilts)
 
     def _finalize(self, coordinate_parts, temperature_parts, pressure_parts) -> None:
         """Shared standardization used by both the indexed and manifest loaders."""
@@ -420,8 +423,23 @@ class NumpyTrajectoryDataset(Dataset):
             sample,
         )
 
-    def metadata(self) -> dict[str, np.ndarray | float | int]:
+    def metadata(self) -> dict:
         """Return normalization and thermodynamic scaling metadata."""
+
+        if self.condition_layout == "manifest":
+            return {
+                "condition": "salt_concentration",
+                "condition_layout": self.condition_layout,
+                "temperature_K": self.temperature_K,
+                "training_salts_mM": self.training_salts_mM,
+                "trajectories": self.trajectories,
+                "fixed_prior_variance": self.fixed_prior_variance,
+                "salt_tilt_min": self.salt_tilt_min,
+                "salt_tilt_max": self.salt_tilt_max,
+                "perturb_scale": self.perturb_scale,
+                "latent_mean": self.coordinate_mean,
+                "latent_std": self.coordinate_std,
+            }
 
         pressure_min = float(self.pressures_physical.min())
         pressure_max = float(self.pressures_physical.max())

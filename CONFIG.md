@@ -225,21 +225,21 @@ AMINO order parameters.
 
 ### TM — `learning_thermodynamics/config/tm.yaml`
 
-Trains a temperature-conditioned diffusion model over the SPIB latent space, so
-new samples can be generated at any temperature.
+Trains a salt-conditioned diffusion model over the SPIB latent space at a fixed MD temperature.
 
 **Input/output**
 | Key | Meaning |
 |-----|---------|
 | `spib_dir` | The SPIB output (representations + manifest). Set by the orchestrator. |
 | `out_dir` | Where the trained model and metadata are written. |
-| `file_prefix`, `file_suffix` | Naming pattern of SPIB's per-trajectory representation files. |
+| `file_suffix` | SPIB representation suffix. The prefix comes from `promoted.json`. |
 
 **Conditioning**
 | Key | Meaning |
 |-----|---------|
-| `scaled_temperature_min`, `scaled_temperature_max` | The physical temperatures are mapped into this scaled range for the model. The same scaling is stored in the run metadata and reused at generation. |
-| `perturb_scale` | Optional noise on the conditioning (0 = none). |
+| `fixed_prior_variance` | Positive variance shared by every salt concentration (default 1). |
+| `salt_tilt_min`, `salt_tilt_max` | Gaussian means at the lowest and highest retained NaCl concentrations (defaults −1 and +1). Intermediate concentrations interpolate linearly in mM. One concentration gives zero tilt. |
+| `perturb_scale` | Noise on the explicit variance channel only (default 0). The prior variance stays fixed. |
 | `strict` | **`true` (default)** hard-fails if any trajectory listed in the manifest is missing from disk, guaranteeing the complete dataset is used. `false` skips missing files with a warning (tolerant of incomplete/uneven data). |
 
 **Training**
@@ -297,5 +297,5 @@ The keys most often changed per system:
 
 - **AMINO**: `cv_target` (feature count), `amino_n` (order-parameter count)
 - **SPIB**: `dt` (lag/timescale), `d` (latent dimension), `beta` (compression → number of states)
-- **TM**: `epochs`, `scaled_temperature_min`/`max` (conditioning range), `model_dim`
+- **TM**: `epochs`, `fixed_prior_variance`, `salt_tilt_min`/`max`, `model_dim`
 - **Generation**: `sample_temperatures` (which temperatures to generate), `num_samples`, `backmap_max_distance`

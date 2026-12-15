@@ -2,7 +2,7 @@
 # tm/run_tm.sh  (TRAINING only; generation is module 5)
 #   ./run_tm.sh <run.yaml> [--run-id ID] [--seed N] [--submit]
 # Trains the ThermoMaps diffusion model on the SPIB IB-space representations,
-# using the SPIB tm_manifest.json as the explicit file->temperature contract.
+# using the SPIB tm_manifest.json as the explicit trajectory->salt contract.
 # Writes the trained model + run_metadata.pt (the module-4 -> module-5 handoff).
 set -euo pipefail
 MODULE="$(cd "$(dirname "$0")/.." && pwd)"           # learning_thermodynamics/
@@ -71,7 +71,7 @@ echo "=== TM training: $NAME / $RUN_ID ==="
 # read YAML params
 y () { "$MM" run -p "$ENV" python -c "import yaml;print(yaml.safe_load(open('$CFG')).get('$1',''))"; }
 SUFFIX="$(y file_suffix)"   # file_prefix now comes from promoted.json (above)
-STMIN="$(y scaled_temperature_min)"; STMAX="$(y scaled_temperature_max)"
+VARIANCE="$(y fixed_prior_variance)"; TILT_MIN="$(y salt_tilt_min)"; TILT_MAX="$(y salt_tilt_max)"
 PERTURB="$(y perturb_scale)"; EPOCHS="$(y epochs)"; BS="$(y train_batch_size)"
 LR="$(y learning_rate)"; MD="$(y model_dim)"; NR="$(y num_resolutions)"
 DT="$(y diffusion_timesteps)"; CKID="$(y checkpoint_id)"; CKINT="$(y checkpoint_interval)"
@@ -87,7 +87,7 @@ export PYTHONPATH="$TMPKG/src"
   --manifest "$MANIFEST" \
   --data-dir "$SPIB_DIR/SPIB" \
   --file-prefix "$PREFIX" --file-suffix "$SUFFIX" \
-  --scaled-temperature-min "$STMIN" --scaled-temperature-max "$STMAX" \
+  --fixed-prior-variance "${VARIANCE:-1.0}" --salt-tilt-min "${TILT_MIN:--1.0}" --salt-tilt-max "${TILT_MAX:-1.0}" \
   --perturb-scale "$PERTURB" \
   --epochs "$EPOCHS" --train-batch-size "$BS" --learning-rate "$LR" \
   --model-dim "$MD" --num-resolutions "$NR" --diffusion-timesteps "$DT" \
