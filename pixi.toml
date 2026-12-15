@@ -1,0 +1,69 @@
+[workspace]
+name = "idpanneal"
+channels = ["conda-forge"]
+platforms = ["linux-64", "osx-arm64"]
+
+# Default env: clustering, multitemp_aamd (prep + OpenMM), learning_thermodynamics
+# (AMINO, SPIB, TM), generation_and_backmapping.
+[dependencies]
+python = "3.11.*"
+numpy = "*"
+scipy = "*"
+pandas = "*"
+scikit-learn = "*"
+matplotlib = "*"
+natsort = "*"
+pyyaml = "*"
+tqdm = "*"
+einops = "*"
+mdtraj = "*"
+netcdf4 = "*"
+parmed = "*"
+openmm = "*"
+gromacs = "*"
+pytorch = ">=2.3"
+jupyterlab = "*"
+pip = "*"
+setuptools = "*"
+
+[pypi-dependencies]
+thermodynamic-maps = { path = "learning_thermodynamics/tm/thermodynamic-maps/src", editable = true }
+
+# GPU builds on Linux (CUDA 12.x runs on newer drivers).
+[system-requirements]
+cuda = "12"
+
+[target.linux-64.dependencies]
+pytorch-gpu = "*"
+cuda-version = "12.8.*"
+
+# --- CALVADOS coarse-grained generator (conformation_pool_generation) ---
+[feature.calvados.dependencies]
+python = "3.13.*"
+openmm = "8.4.*"
+mdanalysis = "2.9.*"
+mdtraj = "1.11.*"
+numpy = "*"
+pandas = "*"
+scipy = "*"
+pdbfixer = "*"
+pip = "*"
+
+[feature.calvados.pypi-dependencies]
+calvados = { git = "https://github.com/KULL-Centre/CALVADOS.git" }
+
+# --- HPS-SS generator (HOOMD-blue v2 API; linux-64 only) ---
+[feature.hpsss]
+platforms = ["linux-64"]
+
+[feature.hpsss.dependencies]
+python = "3.9.*"
+hoomd = "2.9.*"
+gsd = "2.*"
+numpy = "*"
+pyyaml = "*"
+
+[environments]
+default = { solve-group = "default" }
+calvados = { features = ["calvados"], no-default-feature = true }
+hpsss = { features = ["hpsss"], no-default-feature = true }

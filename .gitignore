@@ -45,3 +45,7 @@ generation_and_backmapping/config/generation.yaml
 # stray links from production.sl pre-ln-sfn jobs
 multitemp_aamd/forcefields/*.ff/*.ff
 .ipynb_checkpoints/
+
+# pixi
+.pixi/
+*.egg-info/
