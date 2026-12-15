@@ -1,21 +1,18 @@
 # Module 4 (learning_thermodynamics) -- AMINO config. Examples; edit per system.
-# Self-contained: set data_dir, out_dir, temps here (or override with --mt-dir/--out-dir).
+# Self-contained: set data_dir, out_dir, salt_concentrations here (or override with --mt-dir/--out-dir).
 
 # --- data location + output (REQUIRED: here or via CLI) ---
 # data_dir: /path/to/runs/<system>/<run_id>/multitemp_aamd      # module-3 output
 # out_dir:  /path/to/runs/<system>/<run_id>/learning_thermodynamics/amino
 # (when run via run_module.sh, these are set automatically from the run file.)
 
-# --- temperatures: subset to use. Omit/empty -> use all discovered T dirs. ---
-# temps: [300, 320, 340, 360, 380, 400]
+# Omit to use every salt in multitemp_aamd/prep_tasks.tsv.
+# salt_concentrations: [50, 100, 150, 200, 300, 500]  # added NaCl, mM
 
-# --- data layout ---
-temp_glob: "T_*"                 # new module 3: "T_*" ; older data: "openmm_*"
-topology: system.gro             # per-rep topology (older data: start_sys.pdb)
-traj_glob: "traj_train.nc"       # the training window (module 3 join_trajectories.sh --train
-                                 # join_trajectories.sh). Falls back to the raw
-                                 # traj[1-9]*.nc segments if no joined file is present.
-selection: "not water"           # mdtraj selection matching the .nc atoms
+# Each rep_<i>/S_<mM>/ has its own topology and joined training window.
+topology: system.gro
+traj_glob: "traj_train.nc"       # join_trajectories.sh --train
+selection: "not water"           # atoms in NetCDF. AMINO keeps only the protein.
 
 # --- frame budget ---
 keep_frames: 4000                # cap frames per trajectory (or use keep_ns below)

@@ -152,15 +152,14 @@ of order parameters.
 |-----|---------|
 | `data_dir` | The module-3 MD output. Set via the orchestrator from the run file, or here/`--mt-dir`. |
 | `out_dir` | Where AMINO writes its output. |
-| `temps` | Subset of temperatures to use; omit to use all discovered. |
+| `salt_concentrations` | Added NaCl concentrations in mM. Omit to use all tasks in `prep_tasks.tsv`. |
 
 **Data layout** (adapts AMINO to how the trajectories are stored)
 | Key | Meaning |
 |-----|---------|
-| `temp_glob` | Pattern for the per-temperature subdirectories (e.g. `T_*`). |
-| `topology` | Topology filename (e.g. `system.gro`). |
-| `traj_glob` | Which trajectory files to load; excludes the equilibration trajectory. |
-| `selection` | mdtraj atom selection matching the trajectory atoms (e.g. `not water`). |
+| `topology` | Topology in each `rep_<i>/S_<mM>/` directory (default `system.gro`). |
+| `traj_glob` | Defaults to `traj_train.nc` from `join_trajectories.sh --train`. |
+| `selection` | Matches the NetCDF atoms (`not water`). Only protein atoms enter AMINO. |
 
 **Frame budget**
 | Key | Meaning |
