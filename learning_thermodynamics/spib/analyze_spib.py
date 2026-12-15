@@ -6,16 +6,16 @@ and produces:
   1. IB-space scatter: initial labels vs converged labels + free energy (-log H)
   2. converged states colored by actual state id (with legend)
   3. the number of non-zero (occupied) SPIB states
-  4. per-temperature free-energy subplots in the IB space
+  4. per-salt free-energy subplots in the IB space
 
 Inputs come from the SPIB output dir:
     SPIB/<prefix>_traj<k>_mean_representation0.npy   per-traj 2D IB representation
     SPIB/<prefix>_traj<k>_labels0.npy                per-traj converged one-hot labels
     pca_labels/labels_<k>_pca.npy                    initial one-hot labels
-The colvar file order (temp-major) is taken from config.ini's traj_data list, so
-each trajectory's temperature is known for the per-temp plots.
+    tm_manifest.json                                 added NaCl (mM) per trajectory
 """
 
+import json
 import os
 import re
 import glob
@@ -62,18 +62,22 @@ def find_prefix(spib_dir, dt_select=None, beta_select=None):
     return os.path.join(spib_dir, base[: -len("z_mean_encoder_weight0.npy")])
 
 
-def temps_from_config(config_ini):
-    """Parse the traj_data list from config.ini and return a per-trajectory temp
-    array (temperature parsed from each colvar_<i>_<T>.npy filename)."""
+def salts_from_manifest(spib_out):
+    """Check the trajectory mapping against the exact files used for training."""
+    with open(os.path.join(spib_out, "tm_manifest.json")) as fh:
+        manifest = json.load(fh)
+    if manifest.get("condition") != "salt_concentration":
+        raise ValueError("Expected a salt scan manifest. Re-run SPIB preparation.")
     cfg = configparser.ConfigParser(allow_no_value=True)
-    cfg.optionxform = str
-    cfg.read(config_ini)
-    raw = cfg.get("Data", "traj_data").replace("[", "").replace("]", "").split(",")
-    temps = []
-    for p in raw:
-        m = re.search(r"colvar_\d+_(\d+)\.npy", os.path.basename(p.strip()))
-        temps.append(int(m.group(1)) if m else -1)
-    return np.array(temps)
+    cfg.read(os.path.join(spib_out, "config.ini"))
+    paths = cfg.get("Data", "traj_data").strip("[]").split(",")
+    entries = sorted(manifest["trajectories"], key=lambda e: e["traj"])
+    if len(entries) != len(paths) or any(
+        e["traj"] != k or e["file"] != os.path.basename(paths[k].strip())
+        for k, e in enumerate(entries)
+    ):
+        raise ValueError("tm_manifest.json does not match config.ini trajectory order")
+    return np.array([e["salt_mM"] for e in entries], dtype=float)
 
 
 def spib_color(onehot):
@@ -88,7 +92,8 @@ def free_energy(x, y, bins=100):
     h, xe, ye = np.histogram2d(x, y, bins=bins)
     xe = (xe[:-1] + xe[1:]) / 2
     ye = (ye[:-1] + ye[1:]) / 2
-    f = -np.log(h)
+    with np.errstate(divide="ignore"):  # empty histogram bins have infinite free energy
+        f = -np.log(h)
     f -= np.min(f)
     return xe, ye, f
 
@@ -137,7 +142,7 @@ def project_starts(starts_glob, ref_topology, ref_selection, features_pkl,
                       key=lambda p: int(re.search(r"rep_(\d+)", p).group(1))
                       if re.search(r"rep_(\d+)", p) else 0):
         t = _md.load(pdb)
-        ca = t.topology.select("name %s" % atom_type)        # this PDB's CAs, in order
+        ca = t.topology.select("protein and name %s" % atom_type)        # this PDB's CAs, in order
         pairs = np.array([[ca[i], ca[j]] for (i, j) in capairs])
         d = _md.compute_distances(t, pairs)[0]               # (n_features,) nm
         x = (d - min_all) / range_all
@@ -162,11 +167,11 @@ def main():
     ap.add_argument("--bins", type=int, default=100)
     ap.add_argument("--starts-pdb-glob", default=None,
                     help="glob for start PDBs to project as origins, e.g. "
-                         "'/path/rep_*/system.gro' (replaces per-traj first frames)")
+                         "'/path/rep_*/S_*/system.gro' (replaces per-traj first frames)")
     ap.add_argument("--starts-topology", default=None,
                     help="reference topology AMINO indexed into (the same file "
                          "AMINO's `topology` config key names)")
-    ap.add_argument("--starts-selection", default="not water",
+    ap.add_argument("--starts-selection", default="protein",
                     help="selection AMINO used on the reference topology")
     ap.add_argument("--amino-features", default=None,
                     help="amino_selected_features.pkl (the AMINO-selected pairs)")
@@ -175,7 +180,6 @@ def main():
     a = ap.parse_args()
 
     spib_dir = os.path.join(a.spib_out, "SPIB")
-    config_ini = os.path.join(a.spib_out, "config.ini")
     labels_dir = os.path.join(a.spib_out, "pca_labels")
     prefix = find_prefix(spib_dir, a.dt_select, a.beta_select)
     # keep each run's figures when several lags share one directory
@@ -184,13 +188,13 @@ def main():
         sfx += f"_b{a.beta_select}"
     if a.dt_select is not None and a.dt_frames == 100:
         a.dt_frames = a.dt_select        # titles follow the selected run
-    temps = temps_from_config(config_ini)
-    n_traj = len(temps)
+    salts = salts_from_manifest(a.spib_out)
+    n_traj = len(salts)
     dt_ns = a.dt_frames * 0.05
-    print(f"[analyze] {n_traj} trajectories, temps={sorted(set(int(t) for t in temps))}, dt={dt_ns} ns")
+    print(f"[analyze] {n_traj} trajectories, NaCl (mM)={np.unique(salts).tolist()}, dt={dt_ns} ns")
 
     # load per-traj representation + converged labels + initial labels
-    lspace_all, spib_labels_all, init_labels_all, start_pts, traj_temp = [], [], [], [], []
+    lspace_all, spib_labels_all, init_labels_all, start_pts, traj_salt = [], [], [], [], []
     for ii in range(n_traj):
         lspace = np.load(f"{prefix}traj{ii}_mean_representation0.npy")
         sp = np.load(f"{prefix}traj{ii}_labels0.npy")
@@ -199,11 +203,11 @@ def main():
         spib_labels_all.append(sp)
         init_labels_all.append(init)
         start_pts.append(lspace[0, :])
-        traj_temp.append(np.full(lspace.shape[0], temps[ii]))
+        traj_salt.append(np.full(lspace.shape[0], salts[ii]))
     lspace_all = np.concatenate(lspace_all)
     spib_labels_all = np.concatenate(spib_labels_all)
     init_labels_all = np.concatenate(init_labels_all)
-    traj_temp = np.concatenate(traj_temp)
+    traj_salt = np.concatenate(traj_salt)
 
     # ---- state count (the stop-line result) ----
     n_spib_labels = int(np.count_nonzero(spib_labels_all.sum(axis=0)))
@@ -273,36 +277,34 @@ def main():
     plt.savefig(os.path.join(a.spib_out, f"ib_space_states{sfx}.png"), dpi=200, bbox_inches="tight")
     plt.close()
 
-    # ---- plot 3: per-temperature free-energy subplots ----
-    utemps = sorted(set(traj_temp.tolist()))
-    n = len(utemps); ncol = min(3, n); nrow = int(np.ceil(n / ncol))
+    # ---- plot 3: per-salt free-energy subplots ----
+    usalts = np.unique(salts)
+    n = len(usalts); ncol = min(3, n); nrow = int(np.ceil(n / ncol))
     # shared bin edges from the full IB space so subplots are comparable
     _, bx = np.histogram(lspace_all[:, 0], bins=a.bins)
     _, by = np.histogram(lspace_all[:, 1], bins=a.bins)
     fig, axes = plt.subplots(nrow, ncol, figsize=(4 * ncol, 3.2 * nrow), squeeze=False)
-    for k, T in enumerate(utemps):
+    for k, salt in enumerate(usalts):
         ax = axes[k // ncol][k % ncol]
-        m = traj_temp == T
-        h, _, _ = np.histogram2d(lspace_all[m, 0], lspace_all[m, 1], bins=[bx, by])
-        xx = (bx[:-1] + bx[1:]) / 2; yy = (by[:-1] + by[1:]) / 2
-        fT = -np.log(h); fT -= np.nanmin(fT[np.isfinite(fT)])
-        mxT = np.max(fT[np.isfinite(fT)]); lv = np.arange(0, mxT, 0.8)
+        m = traj_salt == salt
+        xx, yy, surface = free_energy(lspace_all[m, 0], lspace_all[m, 1], bins=[bx, by])
+        lv = np.arange(0, surface[np.isfinite(surface)].max(), 0.8)
         if len(lv) < 2:
-            ax.set_title(f"{T} K (sparse)"); ax.axis("off"); continue
-        cf = ax.contourf(xx, yy, fT.T, levels=lv, cmap="plasma")
-        ax.contour(xx, yy, fT.T, colors="w", levels=lv, linewidths=0.2)
-        ax.set_title(f"{T} K"); ax.set_xlabel("$IB_1$")
+            ax.set_title(f"{salt:g} mM (sparse)"); ax.axis("off"); continue
+        cf = ax.contourf(xx, yy, surface.T, levels=lv, cmap="plasma")
+        ax.contour(xx, yy, surface.T, colors="w", levels=lv, linewidths=0.2)
+        ax.set_title(f"{salt:g} mM"); ax.set_xlabel("$IB_1$")
         if k % ncol == 0:
             ax.set_ylabel("$IB_2$")
     for k in range(n, nrow * ncol):
         axes[k // ncol][k % ncol].axis("off")
-    fig.suptitle(f"Per-temperature free energy  (dt = {dt_ns} ns)")
+    fig.suptitle(f"Free energy by added NaCl concentration  (dt = {dt_ns} ns)")
     plt.tight_layout()
-    plt.savefig(os.path.join(a.spib_out, f"free_energy_per_temp{sfx}.png"), dpi=200, bbox_inches="tight")
+    plt.savefig(os.path.join(a.spib_out, f"free_energy_per_salt{sfx}.png"), dpi=200, bbox_inches="tight")
     plt.close()
 
     print(f"[analyze] wrote: state_count{sfx}.txt, ib_space_labels_fe{sfx}.png, "
-          f"ib_space_states{sfx}.png, free_energy_per_temp{sfx}.png -> {a.spib_out}")
+          f"ib_space_states{sfx}.png, free_energy_per_salt{sfx}.png -> {a.spib_out}")
 
 
 if __name__ == "__main__":

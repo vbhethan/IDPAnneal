@@ -1,8 +1,7 @@
 # Module 4 — learning thermodynamics
 
 Learns a low-dimensional thermodynamic model of the protein's conformational
-landscape from the multi-temperature MD (module 3). The module has three stages,
-run in order:
+landscape from module 3.
 
 | Stage | Directory | Role |
 |-------|-----------|------|
@@ -14,9 +13,8 @@ The TM stage trains the model only. Generating new ensembles from it, and
 mapping them back to structures, is module 5 (generation and backmapping). The
 trained model and its metadata are the interface between the two modules.
 
-Each stage reads the previous stage's output directly: SPIB reads AMINO's order
-parameters; TM reads SPIB's representations, with a manifest file carrying the
-mapping from each trajectory to its temperature.
+SPIB reads AMINO's order parameters and records the center and added NaCl
+concentration of each trajectory in `tm_manifest.json`.
 
 ## Inputs and outputs
 

@@ -1,7 +1,7 @@
 """
 prep_spib.py  --  module 4 (learning_thermodynamics) SPIB preparation.
 
-Reads AMINO's selected-order-parameter colvars (colvar_<i>_<T>.npy, produced by
+Reads AMINO's selected-order-parameter colvars (colvar_<i>_S_<mM>.npy, produced by
 the AMINO stage), generates SPIB's initial state labels via PCA + KMeans, and
 writes a ready-to-run config.ini pointing at the colvars + labels.
 
@@ -9,7 +9,7 @@ This is the SPIB-specific prep (moved out of the AMINO stage). AMINO owns "which
 order parameters + their values"; SPIB owns labels + config + training.
 
 Inputs (from the AMINO stage output dir):
-    colvar_<i>_<T>.npy        scaled selected-OP time series per (center, temp)
+    colvar_<i>_S_<mM>.npy        scaled selected-OP time series per (center, salt)
 Outputs (into the SPIB output dir):
     pca_labels/labels_<n>_pca.npy   one-hot initial state labels (one per traj)
     config.ini                       auto-filled from discovered colvars
@@ -17,42 +17,51 @@ Outputs (into the SPIB output dir):
 """
 
 import os
-import sys
-import glob
+import json
+import re
+from pathlib import Path
 import argparse
 import configparser
 import numpy as np
 
 
-def discover_colvars(amino_dir, temps=None):
-    """Find colvar_<i>_<T>.npy in the AMINO output dir, ordered temp-major then
-    center (matching the original notebook's concatenation order:
-    all centers at T0, then all centers at T1, ...). Returns (ordered_paths,
-    temps_used, centers)."""
-    files = glob.glob(os.path.join(amino_dir, "colvar_*_*.npy"))
-    if not files:
-        # run_amino.py writes the scaled colvars one level down
-        files = glob.glob(os.path.join(amino_dir, "spib_inputs", "colvar_*_*.npy"))
-    if not files:
-        raise FileNotFoundError(
-            f"no colvar_<i>_<T>.npy in {amino_dir} or {amino_dir}/spib_inputs "
-            "(run AMINO first)")
-    # parse (center, temp)
+def discover_colvars(amino_dir, salts=None):
+    """Build the config and manifest from one numerically ordered input list."""
+    root = Path(amino_dir)
+    if root.name == "spib_inputs":
+        root = root.parent
+    provenance = json.loads((root / "amino_provenance.json").read_text())
+    available = set(provenance["salt_mM"])
+    wanted = set(salts or available)
+    if not wanted or not wanted <= available:
+        raise ValueError(f"Check salt_concentrations against AMINO salts (mM): {sorted(available)}")
+
+    inputs = root / "spib_inputs"
+    if not inputs.is_dir():
+        inputs = root
     parsed = {}
-    for f in files:
-        base = os.path.basename(f)[:-4]            # colvar_<i>_<T>
-        _, i, T = base.split("_")
-        parsed[(int(T), int(i))] = f
-    all_temps = sorted({T for (T, i) in parsed})
-    if temps:
-        all_temps = [t for t in [int(x) for x in temps] if t in all_temps]
-    centers = sorted({i for (T, i) in parsed})
-    ordered = []
-    for T in all_temps:
-        for i in centers:
-            if (T, i) in parsed:
-                ordered.append(parsed[(T, i)])
-    return ordered, all_temps, centers
+    for path in inputs.glob("colvar_*_S_*.npy"):
+        match = re.fullmatch(r"colvar_(\d+)_S_(\d+(?:\.\d+)?)\.npy", path.name)
+        if not match:
+            raise ValueError(f"Unexpected AMINO filename: {path}")
+        center, salt = int(match[1]), float(match[2])
+        if salt not in wanted:
+            continue
+        if (salt, center) in parsed:
+            raise ValueError(f"Duplicate AMINO input for center {center}, {salt} mM")
+        parsed[salt, center] = path
+    missing = wanted - {salt for salt, _ in parsed}
+    if missing:
+        raise FileNotFoundError(f"No AMINO colvars for {sorted(missing)} mM in {inputs}")
+
+    entries = [
+        {"traj": k, "center": center, "salt_mM": salt, "file": path.name}
+        for k, ((salt, center), path) in enumerate(sorted(parsed.items()))
+    ]
+    paths = [inputs / entry["file"] for entry in entries]
+    return paths, {"condition": "salt_concentration",
+                   "temperature_K": provenance["temperature_K"],
+                   "spib_prefix": None, "trajectories": entries}
 
 
 def pca_kmeans_labels(colvar_list, n_comp=50, num_init_labels=100, seed=42):
@@ -102,21 +111,27 @@ def main():
     a = ap.parse_args()
 
     import yaml
-    cfg = yaml.safe_load(open(a.config))
+    cfg = yaml.safe_load(Path(a.config).read_text())
     amino_dir = a.amino_dir or cfg.get("amino_colvar_dir")
     out_dir = a.out_dir or cfg.get("out_dir")
     if not amino_dir or not out_dir:
         raise SystemExit("ERROR: set amino_colvar_dir and out_dir (config or CLI)")
     os.makedirs(out_dir, exist_ok=True)
 
-    colvar_paths, temps, centers = discover_colvars(amino_dir, cfg.get("temps"))
-    print(f"[spib-prep] {len(colvar_paths)} colvars  temps={temps} centers={centers}")
+    if cfg.get("temps") or cfg.get("pressures"):
+        raise ValueError("Use salt_concentrations (mM) in spib.yaml instead of temps or pressures")
+    colvar_paths, manifest = discover_colvars(amino_dir, cfg.get("salt_concentrations"))
+    salts = sorted({entry["salt_mM"] for entry in manifest["trajectories"]})
+    print(f"[spib-prep] {len(colvar_paths)} colvars at {manifest['temperature_K']} K, NaCl (mM)={salts}")
 
     # Initial state labels: compute them (PCA + KMeans), or reuse a shared set.
     # Lags in a screening scan share one label set, so --labels-from points each
     # scan sub-dir at the base run's pca_labels/ instead of recomputing them.
     if a.labels_from:
         src = os.path.abspath(a.labels_from)
+        shared = json.loads((Path(src).parent / "tm_manifest.json").read_text())
+        if any(shared.get(k) != manifest[k] for k in ("condition", "temperature_K", "trajectories")):
+            raise ValueError("Shared PCA labels and current AMINO inputs have different conditions or ordering")
         label_paths = [os.path.join(src, f"labels_{n}_pca.npy")
                        for n in range(len(colvar_paths))]
         missing = [p for p in label_paths if not os.path.isfile(p)]
@@ -172,28 +187,10 @@ def main():
                  [os.path.abspath(p) for p in label_paths], overrides)
     print(f"[spib-prep] wrote config.ini -> {out_ini}")
 
-    # ---- TM manifest: the explicit SPIB -> TM contract ----
-    # Each SPIB trajectory index k (in traj_data / colvar_paths order) maps to a
-    # temperature (parsed from colvar_<i>_<T>.npy) and pressure (0 by default).
-    # TM's loader consumes this instead of re-deriving the file->temperature map.
-    import re
-    import json
-    if not a.labels_from:
-        pressures_cfg = cfg.get("pressures")   # optional list aligned with temps
-        manifest = []
-        for k, p in enumerate(colvar_paths):
-            m = re.search(r"colvar_\d+_(\d+)\.npy", os.path.basename(p))
-            T = int(m.group(1)) if m else None
-            # pressure: from an optional {temp: pressure} map in config, else 0
-            P = 0
-            if isinstance(pressures_cfg, dict) and T in pressures_cfg:
-                P = pressures_cfg[T]
-            manifest.append({"traj": k, "temp": T, "pressure": P,
-                             "file": os.path.basename(p)})
-        with open(os.path.join(out_dir, "tm_manifest.json"), "w") as fh:
-            json.dump({"spib_prefix": None, "trajectories": manifest}, fh, indent=2)
-        print(f"[spib-prep] wrote tm_manifest.json ({len(manifest)} trajectories) "
-              f"-> {out_dir}/tm_manifest.json")
+    # Each screening directory can be analysed independently of the base run.
+    manifest_path = Path(out_dir) / "tm_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    print(f"[spib-prep] wrote {manifest_path}")
     print(f"[spib-prep] done. Next: run SPIB with  test_model_advanced.py -config {out_ini}")
 
 

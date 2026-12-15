@@ -1,11 +1,11 @@
 # Module 4 -- SPIB stage config. Examples; edit per system.
 
 # --- where AMINO's colvars are + where to write SPIB outputs ---
-amino_colvar_dir: /path/to/.../learning_thermodynamics/amino           # AMINO output (colvar_<i>_<T>.npy)
+amino_colvar_dir: /path/to/.../learning_thermodynamics/amino           # AMINO output (spib_inputs/colvar_<i>_S_<mM>.npy)
 out_dir:          /path/to/.../learning_thermodynamics/spib
 
-# --- temperatures to include (subset). Omit -> all found in amino_colvar_dir. ---
-# temps: [300, 320, 340, 360, 380, 400]
+# Optional subset of added NaCl concentrations in mM. Omit for all AMINO salts.
+# salt_concentrations: [0, 12.5, 50, 100]
 
 # --- PCA + KMeans initial labels ---
 pca_n_comp: 50

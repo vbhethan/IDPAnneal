@@ -70,6 +70,14 @@ for _sc in "$SRC/state_count.txt" "$OUT/state_count_t${DT}.txt" "$OUT"/state_cou
 done
 
 if [ "$COPY" = "1" ]; then
+  # A previous screen may have used a different subset of the AMINO inputs.
+  "$MM" run -p "$ENV" python -c '
+import json, sys
+from pathlib import Path
+base, screen = (json.loads(Path(p).read_text()) for p in sys.argv[1:])
+if any(base.get(k) != screen.get(k) for k in ("condition", "temperature_K", "trajectories")):
+    sys.exit("ERROR: screening conditions differ from current SPIB prep. Re-run screening.")
+' "$OUT/tm_manifest.json" "$SRC/tm_manifest.json"
   rm -rf "$OUT/SPIB"; cp -r "$MODELDIR" "$OUT/SPIB"
   [ -f "$SRC/config.ini" ] && cp "$SRC/config.ini" "$OUT/config.ini"
 fi

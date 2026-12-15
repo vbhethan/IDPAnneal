@@ -9,12 +9,20 @@ coordinate and a set of metastable states from the AMINO order parameters.
 Input:  runs/<system>/<run_id>/learning_thermodynamics/amino/
 Output: runs/<system>/<run_id>/learning_thermodynamics/spib/
           pca_labels/       initial state labels (PCA + k-means), shared by all lags
-          tm_manifest.json  trajectory -> temperature mapping (for ThermoMaps)
+          tm_manifest.json  fixed temperature and trajectory-to-salt mapping
           screening_dt/     one dt_<N>/ per lag: SPIB/, config.ini, state_count.txt,
                             figures; summary.txt lists dt | states
           SPIB/             the promoted model (after promote_spib.sh)
           config.ini  promoted.json   which lag was promoted, its file_prefix, states
 ```
+
+AMINO supplies `amino_provenance.json` and
+`spib_inputs/colvar_<center>_S_<mM>.npy`. Set `salt_concentrations` in
+the run's `config/spib.yaml` to select a subset, e.g. `[0, 12.5, 100]`.
+By default SPIB uses every concentration in AMINO's provenance. It sorts
+numerically by added NaCl concentration and then center ID. PCA and k-means
+use pooled features. SPIB learns one shared representation while keeping
+trajectory boundaries intact.
 
 ## Running
 
@@ -33,8 +41,9 @@ Preparation (the shared PCA-KMeans labels and `tm_manifest.json`) runs on CPU.
 analyses each in turn, writing `screening_dt/summary.txt`. `analyze_spib.py`
 produces the per-lag diagnostics: the reaction-coordinate space coloured by
 state, the free-energy surface, the number of occupied states, and the
-per-temperature free energy. An interactive notebook, `spib_prep.ipynb`,
-reproduces the preparation with plots.
+free energy grouped by added NaCl in mM (`free_energy_per_salt.png`).
+Each screening directory gets a local manifest matching its `config.ini`.
+The older `spib_prep.ipynb` illustrates the temperature workflow.
 
 Promotion is explicit, never automatic. `promote_spib.sh --from
 screening_dt/dt_<N>` copies that lag's model to `spib/SPIB`, derives its
@@ -49,7 +58,7 @@ run's TM was trained on (the `file_prefix` in its `tm.used.yaml`).
 
 ## Configuration
 
-`../config/spib.yaml`. The main keys are the lag time (`dt`), the
+The run uses `config/spib.yaml`. The main keys are the lag time (`dt`), the
 reaction-coordinate dimension (`d`), and the information-bottleneck strength
 (`beta`, which controls how many metastable states are resolved). The number of
 initial states (`num_init_labels`) is refined downward during training. See
@@ -57,7 +66,10 @@ initial states (`num_init_labels`) is refined downward during training. See
 
 ## Outputs for the next stage
 
-ThermoMaps reads the promoted model's per-trajectory representations in `SPIB/`
-together with `tm_manifest.json` (each trajectory's temperature) and
-`promoted.json` (the model's `file_prefix`). These are the explicit contract
-between SPIB and ThermoMaps.
+The manifest records `condition` as `salt_concentration` and copies
+`temperature_K` from AMINO. Each entry in `trajectories` maps a zero-based
+`traj` index to `center`, `salt_mM` and the AMINO input basename (`file`).
+The index follows `config.ini` and identifies the promoted model's
+`traj<k>_mean_representation0.npy` using the prefix in `promoted.json`.
+Concentrations stay in physical units. The ThermoMaps loader still needs
+to be adapted to this manifest before training on the salt scan.

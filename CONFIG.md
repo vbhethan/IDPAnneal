@@ -198,7 +198,7 @@ AMINO order parameters.
 |-----|---------|
 | `amino_colvar_dir` | AMINO's output (the order-parameter time series + scaling). |
 | `out_dir` | Where SPIB writes labels, its config, the manifest, and the trained model. |
-| `temps` | Subset of temperatures; omit for all. |
+| `salt_concentrations` | Optional subset of added NaCl concentrations in mM. Defaults to all concentrations in `amino_provenance.json`. |
 
 **Initial state labels** (SPIB is bootstrapped with PCA + k-means labels)
 | Key | Meaning |

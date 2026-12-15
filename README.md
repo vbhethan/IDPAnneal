@@ -1,6 +1,6 @@
 # IDPAnneal
 
-> This branch replaces the original multi-temperature MD step with a fixed-temperature [NaCl scan](multitemp_aamd/README.md). Stages 4 and 5 currently still expect temperature scans.
+> This branch replaces the original multi-temperature MD step with a fixed-temperature [NaCl scan](multitemp_aamd/README.md). AMINO and SPIB support the salt scan. ThermoMaps and stage 5 still expect temperature scans.
 
 IDPAnneal is an end-to-end framework for predicting temperature-dependent,
 state-resolved ensembles of intrinsically disordered proteins (IDPs). The

@@ -119,5 +119,7 @@ finishes, join these into one continuous trajectory per `rep_<i>/S_<mM>/`:
 
 This trims frames that overlap across restart boundaries and writes
 `traj_joined.nc` in each directory. The no-water trajectories include
-ions, so atom counts may vary across salt points. Downstream learning and
-generation still assume temperature scans and require separate adaptation.
+ions, so atom counts may vary across salt points. Run `join_trajectories.sh` with
+`--train` to write the `traj_train.nc` files AMINO expects. AMINO retains
+only the protein for feature calculations. SPIB pools those features across
+salt concentrations.
