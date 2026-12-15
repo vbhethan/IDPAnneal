@@ -35,7 +35,7 @@ Contents:
 - [Run files (`runs/<system>/<system>.yaml`)](#run-files)
 - [Module 1 — conformation pool generation](#module-1)
 - [Module 2 — clustering](#module-2)
-- [Module 3 — multi-temperature all-atom MD](#module-3)
+- [Module 3 — all-atom MD across salt concentrations](#module-3)
 - [Module 4 — learning thermodynamics (AMINO / SPIB / TM)](#module-4)
 - [Module 5 — generation and backmapping](#module-5)
 
@@ -112,9 +112,9 @@ frames, and clusters to pick representative initial structures.
 ---
 
 ## Module 3
-### multi-temperature all-atom MD — `multitemp_aamd/config/sim.yaml`
+### all-atom MD across salt concentrations — `runs/<system>/<run_id>/config/sim.yaml`
 
-Takes the cluster centers and runs all-atom MD at several temperatures, with
+Takes the cluster centers and runs all-atom MD at fixed temperature and several added NaCl concentrations, with
 GROMACS system preparation and OpenMM production.
 
 | Key | Meaning |
@@ -122,11 +122,11 @@ GROMACS system preparation and OpenMM production.
 | `forcefield` | Force field name (a directory under `forcefields/`): `amber03ws` (default), `amber03w-sc`, `amber99sbws`, `amber99sbws-stq`, `amber99sbws-STQp`, or `a99SBdisp`. |
 | `water` | Water model written into the topology, e.g. `tip4p2005s` (scaled TIP4P/2005) or `tip4p2005`. |
 | `water_select` | Water-model name (e.g. `tip4p2005s`). Its pdb2gmx menu number is derived from the force field's `watermodels.dat` automatically, so it need not be set by hand and is correct per force field. A bare number is also accepted. |
-| `salt_conc` | Salt concentration (M) for ion placement. |
+| `salt_concentrations` | Unique, nonnegative added NaCl concentrations in mM, e.g. `[0, 12.5, 50, 150]`. Neutralizing ions are additional. |
 | `box_dist` | Minimum solute–box distance (nm). |
 | `equil_ns` | Equilibration length (ns). |
-| `prod_ns` | Production length per temperature (ns). |
-| `temperatures` | The list of temperatures to simulate (K). These become the "training" temperatures everywhere downstream. |
+| `prod_ns` | Initial production length per center and salt concentration (ns). |
+| `temperature` | Shared target temperature (K) for GROMACS and OpenMM. |
 | `save_water_dcd` | Also save the full system WITH water as DCD (large). `false` = only the no-water `.nc` (default). |
 | `water_dcd_ns` | DCD frame interval in ns when `save_water_dcd` is true (default 10). |
 | `save_xml_state` | Also save `state_latest.xml` (portable but ~doubles checkpoint size). `false` = binary `.chk` only (default). |

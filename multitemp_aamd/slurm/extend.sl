@@ -11,10 +11,10 @@
 #SBATCH --output=slurm.out
 #SBATCH --error=slurm.err
 #SBATCH --mail-type=ALL
-# Extension pass: continue ONE center at ONE temperature to the longer
+# Extension pass: continue one center at one NaCl concentration to the longer
 # extend_ns target. run_production.py counts the steps already done and
 # runs only the remainder, into the same trajectory files.
-# Reads system.{gro,top} from the parent rep_<i>/ dir. TEMP/PROD/EQUIL filled by setup.sh.
+# Reads system.{gro,top} from this salt directory. TEMP/PROD/EQUIL filled by setup.sh.
 # own micromamba lockfile per job: the default lives on shared storage
 # and dozens of simultaneous jobs contend for it
 export XDG_CACHE_HOME="${TMPDIR:-/tmp}/mamba_cache_${SLURM_JOB_ID:-$$}"
@@ -33,14 +33,7 @@ gpu_probe_or_exit "$MM" "$OMMENV" openmm
 
 TEMP=__TEMP__; PROD=__EXTEND__; EQUIL=__EQUIL__
 
-# link the prepped system from the parent rep dir
-# link system + force field from the parent rep (absolute paths; never self-link).
-REPDIR="$(cd .. && pwd)"
-[ "$REPDIR" = "$PWD" ] && { echo "ERROR: refusing to link onto self ($PWD)"; exit 1; }
-for ff in "$REPDIR"/*.ff; do [ -e "$ff" ] && ln -sfn "$ff" "./$(basename "$ff")"; done
-ln -sf "$REPDIR/system.gro" ./system.gro
-ln -sf "$REPDIR/system.top" ./system.top
-[ -s system.gro ] && [ -s system.top ] || { echo "ERROR: system.{gro,top} missing/empty in $REPDIR (run prep)"; exit 1; }
+[ -s system.gro ] && [ -s system.top ] || { echo "Missing prepared system in $PWD"; exit 1; }
 
 # 1) equilibration: run it unless state0.chk already exists from a prior equil
 if [ ! -f state0.chk ]; then

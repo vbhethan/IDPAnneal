@@ -1,13 +1,13 @@
 #!/bin/bash
 # =============================================================================
-# launch_campaign.sh  --  idempotent launcher for the multi-temperature MD
-# campaign (all centers x all temperatures). Re-run it repeatedly; each run
-# submits ONLY the (center,temperature) runs that are neither finished nor
+# launch_campaign.sh  --  idempotent launcher for the salt-dependent MD
+# campaign (all centers x all salt points). Re-run it repeatedly; each run
+# submits ONLY the (center,salt) runs that are neither finished nor
 # already in the queue. Converges to all-finished.
 #
 #   ./launch_campaign.sh <run.yaml> [--run-id ID] [--max-resubmit N] [--dry-run]
 #
-# For each rep_<i>/T_<temp>:
+# For each rep_<i>/S_<mM>:
 #   - simulation.finished present   -> SKIP (done)
 #   - a job for it is in squeue      -> SKIP (running/queued)
 #   - resubmit count >= max          -> SKIP + WARN (likely broken; investigate)
@@ -56,11 +56,12 @@ BASE="$RUNS/$NAME/$RUN_ID/multitemp_aamd"
 [ -d "$BASE" ] || { echo "ERROR: $BASE not found (run setup.sh first)"; exit 1; }
 CFG="$RUNS/$NAME/$RUN_ID/config/sim.yaml"
 [ -f "$CFG" ] || { echo "ERROR: missing $CFG (initialise this run with init_run.sh)"; exit 1; }
-TEMPS="$(ycfg temperatures)"
-
-# enumerate centers from the rep_* dirs that exist
-mapfile -t REPS < <(ls -d "$BASE"/rep_* 2>/dev/null | sort -V)
-[ "${#REPS[@]}" -gt 0 ] || { echo "ERROR: no rep_* dirs in $BASE (run setup.sh)"; exit 1; }
+tasks="$BASE/prep_tasks.tsv"
+[ -s "$tasks" ] && cmp -s "$CFG" "$BASE/sim.used.yaml" || {
+    echo "ERROR: missing task list or sim.yaml changed. Re-run setup.sh first."
+    exit 1
+}
+total=$(( $(wc -l < "$tasks") ))
 
 # snapshot my current job names once (cheap; avoids a squeue call per dir)
 RUNNING="$(squeue -u "$USER" -h -o '%j' 2>/dev/null || true)"
@@ -94,29 +95,27 @@ if [ "$EXTEND" = "1" ]; then
   MARKER="extension_${TOTAL}.finished"; SCRIPT="extend.sl"; PREFIX="ext"
   CNTF=".extend_count_${TOTAL}"
 fi
-echo "=== $([ "$EXTEND" = "1" ] && echo "extension ")campaign: $NAME / $RUN_ID  (${#REPS[@]} centers x $(wc -w <<<"$TEMPS") temps) ==="
+echo "=== $([ "$EXTEND" = "1" ] && echo "extension ")campaign: $NAME / $RUN_ID  ($total center/salt pairs) ==="
 n_done=0; n_run=0; n_sub=0; n_block=0
-for rep in "${REPS[@]}"; do
-  i="$(basename "$rep" | sed 's/rep_//')"
-  # require the prepped system before submitting any temperature for this center
-  if [ ! -s "$rep/system.gro" ] || [ ! -s "$rep/system.top" ]; then
-    echo "  rep_$i: system.{gro,top} missing -> run prep (prep_array.sl) first; skipping its temps"
-    continue
-  fi
-  for T in $TEMPS; do
-    dir="$rep/T_$T"; name="${PREFIX}_${NAME}_${i}_${T}"
-    [ -d "$dir" ] || { echo "  $name: T dir missing (run setup.sh)"; continue; }
+while read -r i S; do
+    dir="$BASE/rep_$i/S_$S"
+    name="${PREFIX}_${NAME}_${i}_S${S}"
+    if [ ! -s "$dir/system.gro" ] || [ ! -s "$dir/system.top" ]; then
+      echo "  $name: missing prepared system (run prep_array.sl)"
+      n_block=$((n_block+1))
+      continue
+    fi
 
     if [ "$EXTEND" = "1" ] && [ ! -f "$dir/simulation.finished" ]; then
       n_block=$((n_block+1))
-      echo "  $name: training run not finished -> SKIP (extend only completed runs)"
+      echo "  $name: initial production not finished -> SKIP (extend only completed runs)"
       continue
     fi
     if [ -f "$dir/$MARKER" ]; then
       n_done=$((n_done+1));  # finished
       continue
     fi
-    if grep -qx "$name" <<< "$RUNNING"; then
+    if grep -Fqx "$name" <<< "$RUNNING"; then
       n_run=$((n_run+1)); echo "  $name: running/queued -> skip"
       continue
     fi
@@ -149,9 +148,8 @@ for rep in "${REPS[@]}"; do
       fi
     fi
     n_sub=$((n_sub+1))
-  done
-done
+done < "$tasks"
 echo "--- summary: finished=$n_done  running=$n_run  submitted=$n_sub  blocked=$n_block ---"
-total=$(( ${#REPS[@]} * $(wc -w <<<"$TEMPS") ))
 echo "    ($n_done/$total finished)"
 [ "$n_sub" = "0" ] && [ "$n_run" = "0" ] && [ "$n_done" = "$total" ] && echo "=== CAMPAIGN COMPLETE ==="
+exit 0

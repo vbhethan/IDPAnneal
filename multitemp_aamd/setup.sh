@@ -2,15 +2,8 @@
 # multitemp_aamd / setup.sh
 #   ./setup.sh <run.yaml> [--run-id ID]
 #
-# Reads cluster centers from runs/<system>/<run_id>/clustering/selected_structures_all/
-# and, for each center cc_<i>.pdb, sets up under
-#   runs/<system>/<run_id>/multitemp_aamd/rep_<i>/
-#     - GROMACS prep (system.gro + system.top)        [CPU, gmx-env]
-#     - T_<temp>/ per temperature, each with OpenMM run files + production SLURM
-#
-# Prep is CPU + embarrassingly parallel across centers: this script writes a
-# SLURM array (prep_array.sl) so all centers prep concurrently. It can also run
-# prep sequentially here with --local.
+# Stage a self-contained system per cluster center and added NaCl concentration.
+# prep_tasks.tsv maps zero-based SLURM array indices to center IDs and mM.
 set -euo pipefail
 MODULE="$(cd "$(dirname "$0")" && pwd)"
 FRAMEWORK="$(cd "$MODULE/.." && pwd)"
@@ -49,69 +42,87 @@ CENTERS_DIR="$RUN_ROOT/clustering"
 OUT="$RUN_ROOT/multitemp_aamd"
 [ -d "$CENTERS_DIR" ] || { echo "ERROR: no cluster centers at $CENTERS_DIR (run clustering first)"; exit 1; }
 mkdir -p "$OUT"
-record_config "$CFG" "$OUT/sim.used.yaml"
+conditions="$("$MM" run -p "$GMX_ENV" python "$MODULE/conditions.py" "$CFG" "$OUT/sim.used.yaml")"
+read -r TEMP SALTS <<< "$conditions"
 record_config "$RUN_YAML" "$RUN_ROOT/run.used.yaml"
 
 # read config
 FF="$(ycfg forcefield)"; WATER="$(ycfg water)"; WATERG="$(ycfg water_gmx)"
-SALT="$(ycfg salt_conc)"; BOXD="$(ycfg box_dist)"
+BOXD="$(ycfg box_dist)"
 FFSEL="$(ycfg ff_select)"; WATSEL="$(ycfg water_select)"
-EQUIL="$(ycfg equil_ns)"; PROD="$(ycfg train_ns)"; TEMPS="$(ycfg temperatures)"
+EQUIL="$(ycfg equil_ns)"; PROD="$(ycfg prod_ns 2>/dev/null || ycfg train_ns)"
 WALL="$(ycfg walltime)"; [ -n "$WALL" ] || WALL="23:59:59"
 EXTEND="$(ycfg total_ns)"; [ -n "$EXTEND" ] || EXTEND="$PROD"
 EXTWALL="$(ycfg extend_walltime)"; [ -n "$EXTWALL" ] || EXTWALL="$WALL"
 EXTMARK="extension_${EXTEND}.finished"
 # storage toggles -> 1/0 for the env vars run_production.py reads
 _wdcd="$(ycfg save_water_dcd)"; _xml="$(ycfg save_xml_state)"; WDCD_NS="$(ycfg water_dcd_ns)"
-case "${_wdcd,,}" in true|1|yes) SAVE_WATER_DCD=1;; *) SAVE_WATER_DCD=0;; esac
-case "${_xml,,}"  in true|1|yes) SAVE_XML_STATE=1;; *) SAVE_XML_STATE=0;; esac
+case "$_wdcd" in True|true|1|yes) SAVE_WATER_DCD=1;; *) SAVE_WATER_DCD=0;; esac
+case "$_xml"  in True|true|1|yes) SAVE_XML_STATE=1;; *) SAVE_XML_STATE=0;; esac
 [ -n "$WDCD_NS" ] && [ "$WDCD_NS" != "None" ] || WDCD_NS=10
 echo "=== multitemp_aamd: $NAME / $RUN_ID ==="
-echo "    ff=$FF water=$WATER salt=$SALT box_d=$BOXD  equil=${EQUIL}ns prod=${PROD}ns temps=[$TEMPS]"
+echo "    ff=$FF water=$WATER added_NaCl_mM=[$SALTS] box_d=$BOXD  equil=${EQUIL}ns prod=${PROD}ns temperature=${TEMP}K"
 
 # enumerate centers
-mapfile -t CENTERS < <(ls "$CENTERS_DIR"/cc_*.pdb 2>/dev/null | sort -V)
+shopt -s nullglob
+CENTERS=("$CENTERS_DIR"/cc_*.pdb)
 [ "${#CENTERS[@]}" -gt 0 ] || { echo "ERROR: no cc_*.pdb in $CENTERS_DIR"; exit 1; }
 echo "    ${#CENTERS[@]} cluster centers found"
 
-# stage per-center rep dirs (prep inputs) and per-temp OpenMM dirs
+# One row per array task, including nonconsecutive center IDs.
+tasks="$OUT/prep_tasks.tsv"
 for cc in "${CENTERS[@]}"; do
-  i="$(basename "$cc" | sed 's/cc_//; s/.pdb//')"
-  rep="$OUT/rep_$i"; mkdir -p "$rep"
-  cp "$cc" "$rep/input.pdb"
-  # per-temperature OpenMM run dirs
-  for T in $TEMPS; do
-    td="$rep/T_$T"; mkdir -p "$td"
-    ln -sf "$MODULE/forcefields/${FF}.ff" "$td/${FF}.ff"
+  id="$(basename "$cc" .pdb)"
+  [[ "$id" =~ ^cc_[0-9]+$ ]] || { echo "Expected cc_<integer>.pdb: $cc"; exit 1; }
+  for staged in "$OUT/rep_${id#cc_}"/S_*/input.pdb; do
+    cmp -s "$cc" "$staged" || { echo "Center $id changed. Use a fresh run ID."; exit 1; }
+  done
+done
+: > "$tasks.tmp"
+for cc in "${CENTERS[@]}"; do
+  i="$(basename "$cc" .pdb)"
+  i="${i#cc_}"
+  for S in $SALTS; do
+    td="$OUT/rep_$i/S_$S"
+    mkdir -p "$td"
+    cp "$cc" "$td/input.pdb"
+    printf '%s\t%s\n' "$i" "$S" >> "$tasks.tmp"
     # production SLURM with temp + prod length filled in
     OMMENV="$MODULE/tools/omm-env"
-    sed -e "s/__TEMP__/$T/g" -e "s/__PROD__/$PROD/g" -e "s/__EQUIL__/$EQUIL/g" -e "s|__WALLTIME__|$WALL|g" -e "s|__OMMENV__|$OMMENV|g" -e "s|__OMMDIR__|$MODULE/openmm|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" -e "s/__SAVE_WATER_DCD__/$SAVE_WATER_DCD/g" -e "s/__WATER_DCD_NS__/$WDCD_NS/g" -e "s/__SAVE_XML_STATE__/$SAVE_XML_STATE/g" \
+    sed -e "s/__TEMP__/$TEMP/g" -e "s/__PROD__/$PROD/g" -e "s/__EQUIL__/$EQUIL/g" -e "s|__WALLTIME__|$WALL|g" -e "s|__OMMENV__|$OMMENV|g" -e "s|__OMMDIR__|$MODULE/openmm|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" -e "s/__SAVE_WATER_DCD__/$SAVE_WATER_DCD/g" -e "s/__WATER_DCD_NS__/$WDCD_NS/g" -e "s/__SAVE_XML_STATE__/$SAVE_XML_STATE/g" \
         "$MODULE/slurm/production.sl" > "$td/production.sl"
-    sed -e "s/__TEMP__/$T/g" -e "s/__PROD__/$PROD/g" -e "s|__WALLTIME__|$WALL|g" -e "s|__OMMENV__|$OMMENV|g" -e "s|__OMMDIR__|$MODULE/openmm|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" -e "s/__SAVE_WATER_DCD__/$SAVE_WATER_DCD/g" -e "s/__WATER_DCD_NS__/$WDCD_NS/g" -e "s/__SAVE_XML_STATE__/$SAVE_XML_STATE/g" \
+    sed -e "s/__TEMP__/$TEMP/g" -e "s/__PROD__/$PROD/g" -e "s|__WALLTIME__|$WALL|g" -e "s|__OMMENV__|$OMMENV|g" -e "s|__OMMDIR__|$MODULE/openmm|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" -e "s/__SAVE_WATER_DCD__/$SAVE_WATER_DCD/g" -e "s/__WATER_DCD_NS__/$WDCD_NS/g" -e "s/__SAVE_XML_STATE__/$SAVE_XML_STATE/g" \
         "$MODULE/slurm/restart.sl" > "$td/restart.sl"
-    sed -e "s/__TEMP__/$T/g" -e "s/__EXTEND__/$EXTEND/g" -e "s/__EXTMARK__/$EXTMARK/g" -e "s/__EQUIL__/$EQUIL/g" -e "s|__EXTWALLTIME__|$EXTWALL|g" -e "s|__OMMENV__|$OMMENV|g" -e "s|__OMMDIR__|$MODULE/openmm|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" -e "s/__SAVE_WATER_DCD__/$SAVE_WATER_DCD/g" -e "s/__WATER_DCD_NS__/$WDCD_NS/g" -e "s/__SAVE_XML_STATE__/$SAVE_XML_STATE/g" \
+    sed -e "s/__TEMP__/$TEMP/g" -e "s/__EXTEND__/$EXTEND/g" -e "s/__EXTMARK__/$EXTMARK/g" -e "s/__EQUIL__/$EQUIL/g" -e "s|__EXTWALLTIME__|$EXTWALL|g" -e "s|__OMMENV__|$OMMENV|g" -e "s|__OMMDIR__|$MODULE/openmm|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" -e "s/__SAVE_WATER_DCD__/$SAVE_WATER_DCD/g" -e "s/__WATER_DCD_NS__/$WDCD_NS/g" -e "s/__SAVE_XML_STATE__/$SAVE_XML_STATE/g" \
         "$MODULE/slurm/extend.sl" > "$td/extend.sl"
   done
 done
 
-# write the prep SLURM array (one array task per center; CPU)
-NMAX=$(( ${#CENTERS[@]} - 1 ))
+mv "$tasks.tmp" "$tasks"
+
+# Render run-specific GROMACS inputs without changing the shared templates.
+mkdir -p "$OUT/mdp"
+cp "$MODULE"/gmx/mdp/*.mdp "$OUT/mdp/"
+for stage in nvt npt; do
+  sed -e "s/^ref_t .*/ref_t = $TEMP $TEMP/" -e "s/^gen_temp .*/gen_temp = $TEMP/" \
+    "$MODULE/gmx/mdp/$stage.mdp" > "$OUT/mdp/$stage.mdp"
+done
+NMAX=$(( $(wc -l < "$tasks") - 1 ))
 sed -e "s|__OUT__|$OUT|g" -e "s|__MODULE__|$MODULE|g" -e "s|__FFDIR__|$MODULE/forcefields|g" \
-    -e "s|__MDPDIR__|$MODULE/gmx/mdp|g" -e "s|__GMXENV__|$GMX_ENV|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" \
+    -e "s|__MDPDIR__|$OUT/mdp|g" -e "s|__GMXENV__|$GMX_ENV|g" -e "s|__MM__|$MM|g" -e "s|__SHAREDDIR__|$FRAMEWORK/shared|g" \
     -e "s|__FF__|$FF|g" -e "s|__WATER__|$WATER|g" -e "s|__WATERG__|$WATERG|g" \
-    -e "s|__SALT__|$SALT|g" -e "s|__BOXD__|$BOXD|g" -e "s|__FFSEL__|$FFSEL|g" -e "s|__WATSEL__|$WATSEL|g" \
+    -e "s|__BOXD__|$BOXD|g" -e "s|__FFSEL__|$FFSEL|g" -e "s|__WATSEL__|$WATSEL|g" \
     -e "s|__NMAX__|$NMAX|g" \
     "$MODULE/slurm/prep_array.sl" > "$OUT/prep_array.sl"
 
 echo
+record_config "$CFG" "$OUT/sim.used.yaml"
 echo "Setup complete -> $OUT"
-echo "Next:"
-echo "  1) GROMACS prep (CPU, all centers in parallel) -> system.{gro,top} per rep:"
-echo "       sbatch $OUT/prep_array.sl"
-echo "     (one center locally:  cd $OUT/rep_<i> && \\"
-echo "        $MM run -p $GMX_ENV bash $MODULE/gmx/setup_system.sh input.pdb $FF $WATER $WATERG $SALT $BOXD $FFSEL $WATSEL $MODULE/forcefields $MODULE/gmx/mdp)"
-echo "  2) Production (GPU) per center/temperature. Each T_<temp>/ already has its"
-echo "     production.sl, which symlinks system.{gro,top} + the force field from the"
-echo "     parent rep, runs ${EQUIL} ns equilibration then ${PROD} ns production:"
-echo "       cd $OUT/rep_<i>/T_<temp> && sbatch production.sl"
-echo "     restart.sl resumes an interrupted run from state_latest.chk."
+if [ "$LOCAL" = 1 ]; then
+  for ((task=0; task<=NMAX; task++)); do
+    SLURM_ARRAY_TASK_ID=$task bash "$OUT/prep_array.sl"
+  done
+else
+  echo "Prepare systems: sbatch $OUT/prep_array.sl"
+fi
+echo "After prep: bash $MODULE/launch_campaign.sh $RUN_YAML --run-id $RUN_ID"

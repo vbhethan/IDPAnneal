@@ -1,5 +1,7 @@
 # IDPAnneal
 
+> This branch replaces the original multi-temperature MD step with a fixed-temperature [NaCl scan](multitemp_aamd/README.md). Stages 4 and 5 currently still expect temperature scans.
+
 IDPAnneal is an end-to-end framework for predicting temperature-dependent,
 state-resolved ensembles of intrinsically disordered proteins (IDPs). The
 workflow has five stages:
@@ -221,13 +223,13 @@ conformation_pool_generation/run_pool.sh $RUN --run-id $ID all            # inli
 # 2. clustering
 clustering/run_clustering.sh $RUN --run-id $ID
 
-# 3. multi-temperature MD
-multitemp_aamd/setup.sh $RUN --run-id $ID                     # build rep_*/T_*/
+# 3. Fixed-temperature NaCl scan
+multitemp_aamd/setup.sh $RUN --run-id $ID                     # build rep_*/S_*/
 sbatch runs/MyProtein/$ID/multitemp_aamd/prep_array.sl        # GROMACS prep; setup.sh prints this path
 multitemp_aamd/launch_campaign.sh $RUN --run-id $ID           # submit + resume production
 multitemp_aamd/join_trajectories.sh $RUN --run-id $ID --train # traj_train.nc (then without --train for traj_joined.nc)
 
-# 4. learning thermodynamics
+# 4. learning thermodynamics (temperature data only)
 learning_thermodynamics/amino/run_amino.sh   $RUN --run-id $ID             # AMINO
 learning_thermodynamics/spib/run_spib.sh     $RUN --run-id $ID             # SPIB: trains every lag under screening_dt/
 learning_thermodynamics/spib/promote_spib.sh $RUN --run-id $ID --from screening_dt/dt_10   # choose one

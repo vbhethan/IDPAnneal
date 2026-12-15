@@ -2,8 +2,8 @@
 # join_trajectories.sh
 #   ./join_trajectories.sh <run.yaml> [--run-id ID] [--force]
 # After a production campaign completes, join the traj*.nc segments in every
-# rep_<i>/T_<temp>/ into a single continuous traj_joined.nc (trimming restart
-# overlaps). Downstream stages (AMINO, build_reference) read traj_joined.nc.
+# rep_<i>/S_<mM>/ into a single continuous traj_joined.nc (trimming restart
+# overlaps).
 #
 # Run this once production is finished. It only joins directories that have a
 # simulation.finished marker (complete runs), unless --force is given.
@@ -40,13 +40,13 @@ BASE="$RUNS/$NAME/$RUN_ID/multitemp_aamd"
 [ -d "$BASE" ] || { echo "ERROR: no campaign at $BASE"; exit 1; }
 CFG="$RUNS/$NAME/$RUN_ID/config/sim.yaml"
 [ -f "$CFG" ] || { echo "ERROR: missing $CFG (initialise this run with init_run.sh)"; exit 1; }
-# --train: the training window as its own file, cut at train_ns
+# --train: the training window as its own file, cut at prod_ns
 if [ "$TRAIN" = "1" ]; then
   OUTNAME="${OUTNAME:-traj_train.nc}"
   if [ -z "$MAXNS" ]; then
-    MAXNS="$("$MM" run -p "$ENV" python -c "import yaml;print(yaml.safe_load(open('$CFG')).get('train_ns',''))" 2>/dev/null)"
+    MAXNS="$("$MM" run -p "$ENV" python -c "import yaml;cfg=yaml.safe_load(open('$CFG'));print(cfg.get('prod_ns',cfg.get('train_ns','')))" 2>/dev/null)"
   fi
-  [ -n "$MAXNS" ] || { echo "ERROR: --train needs train_ns in sim.yaml or --max-ns"; exit 1; }
+  [ -n "$MAXNS" ] || { echo "ERROR: --train needs prod_ns in sim.yaml or --max-ns"; exit 1; }
 fi
 OUTNAME="${OUTNAME:-traj_joined.nc}"
 MAXFLAG=""; [ -n "$MAXNS" ] && MAXFLAG="--max-ns $MAXNS"
@@ -55,18 +55,16 @@ echo "=== join trajectories: $NAME / $RUN_ID -> $OUTNAME${MAXNS:+ (first $MAXNS 
 joined=0; skipped=0
 for rep in "$BASE"/rep_*/; do
   i="$(basename "$rep" | sed 's/rep_//')"
-  # topology: per-rep system.gro (shared across temps), or start_sys.pdb
-  TOP="$rep/system.gro"; [ -f "$TOP" ] || TOP="$rep/start_sys.pdb"
-  for td in "$rep"/T_*/; do
+  for td in "$rep"/S_*/; do
     [ -d "$td" ] || continue
-    T="$(basename "$td" | sed 's/T_//')"
+    S="$(basename "$td" | sed 's/S_//')"
+    TOP="$td/system.gro"
     if [ "$FORCE" = "0" ] && [ ! -f "$td/simulation.finished" ]; then
-      echo "  rep_$i T_$T: not finished -> skip (use --force to join anyway)"; skipped=$((skipped+1)); continue
+      echo "  rep_$i S_$S: not finished -> skip (use --force to join anyway)"; skipped=$((skipped+1)); continue
     fi
     "$MM" run -p "$ENV" python "$MODULE/join_traj.py" \
       --dir "$td" --topology "$TOP" --selection "not water" -o "$OUTNAME" $MAXFLAG \
-      && joined=$((joined+1)) || { echo "  rep_$i T_$T: join failed"; }
+      && joined=$((joined+1)) || { echo "  rep_$i S_$S: join failed"; }
   done
 done
 echo "=== done: $joined joined, $skipped skipped ==="
-echo "    AMINO and training.pkl read traj_train.nc; validation.pkl reads traj_joined.nc."

@@ -41,12 +41,12 @@ clustering/
   (CV selection + clustering diagnostics)
 ```
 
-**Module 3 — multitemp_aamd/** (multi-temperature all-atom MD)
+**Module 3 — multitemp_aamd/** (all-atom MD across added NaCl concentrations)
 ```
 multitemp_aamd/
-  rep_<i>/T_<temp>/traj*.nc           (production segments; traj0 = equilibration)
-  rep_<i>/T_<temp>/traj_joined.nc     (continuous trajectory, after join_trajectories.sh)
-  rep_<i>/system.gro, system.top      (per-center topology)
+  rep_<i>/S_<mM>/traj*.nc           (production segments; traj0 = equilibration)
+  rep_<i>/S_<mM>/traj_joined.nc     (continuous trajectory, after join_trajectories.sh)
+  rep_<i>/S_<mM>/system.gro, system.top  (per-condition coordinates and topology)
 ```
 Restarts write successive traj<N>.nc; `join_trajectories.sh` stitches them into
 `traj_joined.nc`, which the learning stage reads (falling back to raw traj*.nc).

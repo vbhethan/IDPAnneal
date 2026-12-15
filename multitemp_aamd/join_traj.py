@@ -10,7 +10,7 @@ skipped.
 
 Usage
 -----
-  python join_traj.py --dir <rep_i/T_t> --topology <system.gro> [-o traj_joined.nc]
+  python join_traj.py --dir <rep_i/S_mM> --topology <system.gro> [-o traj_joined.nc]
 
 Writes <dir>/<output> (default traj_joined.nc). With a single traj1.nc it simply
 copies it through; with none, it exits without writing.

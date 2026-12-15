@@ -4,7 +4,7 @@
 forcefield: amber03ws        # folder name under forcefields/ (<name>.ff)
 water: tip4p2005s            # water model written into the topology
 water_gmx: tip4p             # -cs solvent box for gmx solvate
-salt_conc: 0.15              # M (NaCl)
+salt_concentrations: [50, 100, 150, 200, 300, 500]  # added NaCl in mM (fractions allowed), excluding counterions
 box_dist: 1.2               # nm, octahedron -d padding
 
 # gmx pdb2gmx selections:
@@ -18,12 +18,12 @@ water_select: tip4p2005s
 
 # --- OpenMM equilibration + production ---
 equil_ns: 10                 # equilibration length (ns)
-train_ns: 200                # training target (ns), measured from the start of production
-walltime: "23:59:59"         # SLURM wall time per production job; raise it with train_ns
+prod_ns: 200                 # initial production target (ns), measured from the start of production
+walltime: "23:59:59"         # SLURM wall time per production job; raise it with prod_ns
 total_ns: 1000               # extension target (ns), also absolute: raise it for each
                              # staged pass (500, then 1000) and re-run --extend
 extend_walltime: "1-23:59:59"  # wall time per extension job
-temperatures: [280, 300, 340, 380, 420, 460]   # K; one production run per temperature
+temperature: 300             # K, common to all salt points and both engines
 
 # --- trajectory / checkpoint saving (storage controls) ---
 save_water_dcd: false        # also save the full system WITH water as DCD (large). false = only the no-water .nc
