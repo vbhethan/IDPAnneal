@@ -1,8 +1,8 @@
 # ThermoMaps — learning thermodynamics, stage 3
 
 ThermoMaps (TM) learns a distribution over SPIB coordinates at each added
-NaCl concentration in a fixed-temperature MD campaign. Module 5 still needs
-a salt-aware sampler and backmapping before it can use these checkpoints.
+NaCl concentration in a fixed-temperature MD campaign. [Module 5](../../generation_and_backmapping/README.md)
+uses these checkpoints for salt-conditioned sampling and backmapping.
 
 ## Salt conditioning
 
@@ -37,7 +37,7 @@ Output: runs/<system>/<run_id>/learning_thermodynamics/tm_seed<seed>/
 
 `run_metadata.pt` includes `training_salts_mM`, `temperature_K`, retained
 trajectory entries, variance and tilt bounds, latent normalization and model
-settings. Future sampling should apply `scale_salt` with the saved training
+settings. Sampling applies `scale_salt` with the saved training
 extrema even when requesting a subset or interpolating.
 
 ## Running

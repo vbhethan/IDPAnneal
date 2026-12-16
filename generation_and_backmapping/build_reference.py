@@ -2,9 +2,9 @@
 build_reference.py  --  module 5 (generation_and_backmapping)
 
 Builds the backmapping reference (training.pkl) in FORMAT 1:
-    Dict[temp][idx][prop]
-where temp is one of the MD temperatures (int), idx is the cluster-center index
-(0-9), and prop holds per-frame, frame-aligned arrays:
+    Dict[salt_mM][idx][prop]
+where salt_mM is the added NaCl concentration, idx is the cluster-center index
+and prop holds per-frame, frame-aligned arrays:
     rg        radius of gyration (nm)                 md.compute_rg
     e2e       end-to-end CA(first)-CA(last) distance  md.compute_distances
     asph      asphericity                             md.asphericity
@@ -27,12 +27,15 @@ frames back out as a structure trajectory.
 """
 
 import os
-import re
 import glob
 import json
 import pickle
 import argparse
+from pathlib import Path
+
 import numpy as np
+
+from salt_scan import load_protein, salt_label
 
 
 # ------------------------- user's helper functions (verbatim) -------------------------
@@ -94,21 +97,18 @@ def spib_labels_from_latent(z, model):
     return np.argmax(h, axis=1)
 
 
-def amino_colvar_on_traj(t, features_pkl, ref_subtop, scaling_dir, atom_type="CA"):
-    """Compute the AMINO-selected order parameters on an mdtraj trajectory,
-    scaled by the TRAINING min/range -- the same features/scaling SPIB trained
-    on. Returns (n_frames, n_features)."""
-    import pickle
+def amino_colvar_on_traj(t, features_pkl, scaling_dir):
+    """Recompute AMINO features on a protein-only trajectory in training order.
+
+    The NetCDF still includes ions. load_protein removes them before this
+    step, just as AMINO does before saving atom pairs. The old code mapped
+    atom indices through their positions in a CA list. Using the saved
+    indices directly also supports CB pairs with CA substituted for glycine.
+    """
     import mdtraj as md
-    # ref_subtop may be a Trajectory or a Topology; get its topology either way
-    ref_top = ref_subtop.topology if hasattr(ref_subtop, "topology") else ref_subtop
-    ca_ref = list(ref_top.select("name %s" % atom_type))
-    ca_pos = {a: k for k, a in enumerate(ca_ref)}
-    feats = pickle.load(open(features_pkl, "rb"))
-    keys = list(feats)                               # NATIVE order = colvar column order
-    ca_t = t.topology.select("name %s" % atom_type)
-    pairs = np.array([[ca_t[ca_pos[feats[k]["pair"][0]]],
-                       ca_t[ca_pos[feats[k]["pair"][1]]]] for k in keys])
+    with open(features_pkl, "rb") as fh:
+        feats = pickle.load(fh)
+    pairs = np.array([feature["pair"] for feature in feats.values()])
     d = md.compute_distances(t, pairs)
     mn = np.load(os.path.join(scaling_dir, "min_all.npy"))
     rg = np.load(os.path.join(scaling_dir, "range_all.npy"))
@@ -117,10 +117,12 @@ def amino_colvar_on_traj(t, features_pkl, ref_subtop, scaling_dir, atom_type="CA
 
 
 def load_tm_manifest(spib_dir):
-    """Read the SPIB tm_manifest.json: the (traj -> temp, center) mapping."""
+    """Read the SPIB tm_manifest.json: the trajectory-to-salt and center mapping."""
     with open(os.path.join(spib_dir, "tm_manifest.json")) as fh:
         data = json.load(fh)
-    return data["trajectories"] if isinstance(data, dict) else data
+    if not isinstance(data, dict) or data.get("condition") != "salt_concentration":
+        raise ValueError("Expected a salt_concentration SPIB manifest")
+    return data
 
 
 def spib_prefix(spib_subdir, select=None):
@@ -156,51 +158,6 @@ def _n_frames(path, top=None):
     except Exception:
         import mdtraj as _md
         return int(_md.load(path, top=top).n_frames)
-
-
-def md_traj_path(md_root, center, temp, layout, traj_name, top_name, top_selection):
-    """Resolve (trajectory, topology) for (center, temp).
-
-    legacy    : traj = <root>/rep_<i>/openmm_<T>/<traj_name>
-                top  = <root>/rep_<i>/<top_name>   (rep-level, e.g. start_sys.pdb);
-                the topology is sliced to top_selection (e.g. 'not water') so its
-                atom count matches the stripped trajectory.
-    framework : traj = <root>/rep_<i>/T_<T>/<traj_name>
-                top  = <root>/rep_<i>/T_<T>/<top_name> (fallback system.gro)
-    """
-    import glob as _glob
-    def _resolve_traj(d):
-        p = os.path.join(d, traj_name)
-        if os.path.isfile(p):
-            return p
-        # fallback: every raw production segment, in numeric order (a resumed
-        # run writes traj1.nc, traj2.nc, ...; mdtraj.load concatenates a list)
-        segs = _glob.glob(os.path.join(d, "traj[1-9]*.nc"))
-        if not segs:
-            return p
-        def _n(x):
-            m = re.search(r"traj(\d+)\.nc$", os.path.basename(x))
-            return int(m.group(1)) if m else 0
-        segs.sort(key=_n)
-        return segs if len(segs) > 1 else segs[0]
-    if layout == "legacy":
-        d = os.path.join(md_root, f"rep_{center}", f"openmm_{temp}")
-        top = os.path.join(md_root, f"rep_{center}", top_name)
-        return _resolve_traj(d), top
-    d = os.path.join(md_root, f"rep_{center}", f"T_{temp}")
-    rep = os.path.join(md_root, f"rep_{center}")
-    # topology: prefer the T dir, else the rep-level topology (framework runs keep
-    # one system.gro / start_sys.pdb per rep, shared across all its temperatures).
-    top = os.path.join(d, top_name)
-    if not os.path.isfile(top):
-        for cand in (os.path.join(d, "system.gro"),
-                     os.path.join(rep, top_name),
-                     os.path.join(rep, "system.gro"),
-                     os.path.join(rep, "start_sys.pdb")):
-            if os.path.isfile(cand):
-                top = cand
-                break
-    return _resolve_traj(d), top
 
 
 def main():
@@ -240,17 +197,18 @@ def main():
 
     import yaml
     import mdtraj as md
-    cfg = yaml.safe_load(open(a.config))
+    cfg = yaml.safe_load(Path(a.config).read_text())
     spib_dir = a.spib_dir or cfg["spib_dir"]
     md_root = a.md_root or cfg["md_root"]
     out = a.out or cfg.get("reference_out", os.path.join(spib_dir, "training.pkl"))
-    layout = cfg.get("md_layout", "framework")
+    if cfg.get("md_layout", "framework") != "framework":
+        raise ValueError("Salt scans require the framework rep_<center>/S_<mM> layout")
     top_selection = cfg.get("md_selection", "not water")    # subset topology to match stripped traj
     prot_selection = cfg.get("protein_selection", "protein")
     traj_name = cfg.get("traj_name", "traj_train.nc")
     if a.validation:
         traj_name = cfg.get("validation_traj_name", "traj_joined.nc")
-    top_name = cfg.get("topology", "start_sys.pdb")
+    top_name = cfg.get("topology", "system.gro")
     keep_frames = cfg.get("keep_frames")                    # cap per traj (align w/ SPIB)
     if a.validation:
         a.project_spib = True
@@ -260,11 +218,6 @@ def main():
     rg_atoms = str(cfg.get("rg_atoms", "all")).upper()      # all | CA (clustering uses CA)
     if rg_atoms not in ("ALL", "CA"):
         raise SystemExit(f"ERROR: rg_atoms must be 'all' or 'CA', got {rg_atoms!r}")
-    # cache the sliced topology per rep (rep-level topology shared across temps)
-    _subset_top_cache = {}
-
-    # Fail before the work, not after: the projection takes minutes, and a
-    # missing scaler is knowable now.
     if not a.raw_latents and (a.validation or a.project_spib) \
             and not a.scaler_from:
         raise SystemExit(
@@ -272,21 +225,24 @@ def main():
             "<training.pkl> so the projected coordinates share the training "
             "coordinate system (or --raw-latents to store them unstandardized)")
 
-    manifest = load_tm_manifest(spib_dir)
+    scan = load_tm_manifest(spib_dir)
+    manifest = scan["trajectories"]
     prefix = spib_prefix(os.path.join(spib_dir, "SPIB"),
                          a.spib_prefix or cfg.get("spib_prefix"))
-    print(f"[ref] {len(manifest)} trajectories; layout={layout}"
+    if scan.get("spib_prefix") not in (None, os.path.basename(prefix)):
+        raise ValueError("SPIB prefix disagrees with tm_manifest.json")
+    print(f"[ref] {len(manifest)} trajectories at {scan['temperature_K']} K"
           + (f"; skip_frames={skip_frames}" if skip_frames else "")
           + f"; rg_atoms={rg_atoms}"
           + (f"; keep_frames={keep_frames}" if keep_frames else "")
           + (" [project-spib: trained-SPIB projection]" if a.project_spib else ""))
 
     # for --project-spib: load the trained SPIB model + AMINO features + training scaling
-    spib_model = ref_subtop = features_pkl = scaling_dir = None
+    spib_model = features_pkl = scaling_dir = None
     if a.project_spib:
         spib_model = load_spib_model(prefix)
         # the AMINO features + scaling live in the AMINO colvar dir, which SPIB's
-        # config.ini points at (traj_data = <amino_colvar_dir>/colvar_<i>_<T>.npy).
+        # config.ini points at (traj_data = <amino_colvar_dir>/colvar_<i>_S_<mM>.npy).
         # Config keys override; else derive from config.ini; else fall back.
         amino_colvar_dir = None
         cfgini = os.path.join(spib_dir, "config.ini")
@@ -313,12 +269,16 @@ def main():
         # it was never trained on -- which looks plausible and is wrong.
         _prov_path = os.path.join(os.path.dirname(features_pkl),
                                   "amino_provenance.json")
+        if not os.path.isfile(_prov_path):
+            _prov_path = os.path.join(os.path.dirname(features_pkl), "..", "amino_provenance.json")
         if os.path.isfile(_prov_path):
             import json as _json
             with open(_prov_path) as _fh:
                 _prov = _json.load(_fh)
             print(f"[ref] AMINO provenance: {_prov}")
             _mismatch = []
+            if _prov.get("feature_selection") != "protein":
+                _mismatch.append("expected protein-only AMINO feature indices")
             if _prov.get("topology") not in (None, top_name):
                 _mismatch.append(f"topology {_prov['topology']!r} "
                                  f"vs configured {top_name!r}")
@@ -347,39 +307,35 @@ def main():
                   "whole + superpose on frame 0)")
 
     reference = {}
+    atom_order = None
     for e in manifest:
-        k = int(e["traj"]); temp = int(e["temp"])
-        # center from the colvar filename colvar_<i>_<T>.npy
-        m = re.search(r"colvar_(\d+)_\d+", e.get("file", ""))
-        center = int(m.group(1)) if m else k
-        traj_f, top_f = md_traj_path(md_root, center, temp, layout,
-                                     traj_name, top_name, top_selection)
-        _tf = traj_f if isinstance(traj_f, list) else [traj_f]
+        k, center, salt = e["traj"], e["center"], float(e["salt_mM"])
+        if center in reference.get(salt, {}):
+            raise ValueError(f"Duplicate center {center} at {salt} mM")
+        # A non-strict TM run may have excluded missing representations.
+        # Backmapping verifies that every trajectory retained by the seed exists.
+        if not a.project_spib and not os.path.isfile(f"{prefix}traj{k}_mean_representation0.npy"):
+            print(f"[ref] WARNING skipping missing SPIB representation for trajectory {k}")
+            continue
+        # The manifest identifies one self-contained directory per center and salt.
+        # A shared topology can have the wrong ion count, and concatenating raw
+        # restart segments can duplicate frames and break alignment with SPIB.
+        directory = Path(md_root) / f"rep_{center}" / f"S_{salt_label(salt)}"
+        traj_f = str(directory / traj_name)
+        top_f = str(directory / top_name)
         cell_skip = int(skip_frames)
         if a.hold_out_training:
-            _cell_dir = os.path.dirname(_tf[0])
-            _tt = os.path.join(_cell_dir, "traj_train.nc")
-            if os.path.isfile(_tt):
-                cell_skip = max(cell_skip, _n_frames(_tt))
-            else:
-                print(f"[ref] WARNING --hold-out-training: no traj_train.nc in "
-                      f"{_cell_dir}; using skip_frames={skip_frames}")
-        if not (all(os.path.isfile(x) for x in _tf) and os.path.isfile(top_f)):
-            print(f"[ref] WARNING skip (missing MD): {traj_f}"); continue
-        if len(_tf) > 1:
-            print(f"[ref]   WARNING {len(_tf)} raw segments "
-                  f"({', '.join(os.path.basename(x) for x in _tf)}) concatenated "
-                  f"without trimming restart overlaps; run "
-                  f"multitemp_aamd/join_trajectories.sh to build traj_joined.nc")
-
-        # load the MD trajectory (both modes need it for rg/dssp/e2e). For the
-        # trained-SPIB projection we also keep the not-water subset (the AMINO
-        # feature atoms live there), so compute colvars BEFORE protein-slicing.
-        if top_f not in _subset_top_cache:
-            full = md.load(top_f)
-            _subset_top_cache[top_f] = full.atom_slice(full.topology.select(top_selection))
-        subtop = _subset_top_cache[top_f]
-        t_sub = md.load(traj_f, top=subtop)                  # not-water subset (AMINO space)
+            cell_skip = max(cell_skip, _n_frames(str(directory / "traj_train.nc")))
+        if not os.path.isfile(traj_f) or not os.path.isfile(top_f):
+            if a.validation:
+                print(f"[ref] WARNING missing validation MD in {directory}")
+                continue
+            raise FileNotFoundError(f"Expected {traj_name} and {top_name} in {directory}")
+        t_sub = load_protein(traj_f, top_f, top_selection)
+        atoms = [(atom.residue.index, atom.residue.name, atom.name) for atom in t_sub.topology.atoms]
+        if atom_order is not None and atoms != atom_order:
+            raise ValueError(f"Protein atom order differs in {top_f}")
+        atom_order = atoms
         nf = t_sub.n_frames
         if cell_skip:
             if nf <= cell_skip:
@@ -404,8 +360,7 @@ def main():
             _ca = t_sub.topology.select("name CA")
             if len(_ca):
                 t_sub = t_sub.superpose(t_sub, 0, atom_indices=_ca)
-            colvar = amino_colvar_on_traj(t_sub, features_pkl,
-                                          subtop, scaling_dir)
+            colvar = amino_colvar_on_traj(t_sub, features_pkl, scaling_dir)
             z = colvar_to_latent(colvar, spib_model)
             spib1spib2 = z
             spib_label = np.asarray(spib_labels_from_latent(z, spib_model))
@@ -413,14 +368,17 @@ def main():
             # training.pkl: read SPIB's own representations + labels for this traj
             spib1spib2 = np.load(f"{prefix}traj{k}_mean_representation0.npy")
             labels = np.load(f"{prefix}traj{k}_labels0.npy")
-            spib_label = np.asarray(spib_labels_unique(labels))
+            spib_label = np.asarray(spib_labels_unique(labels))[cell_skip:]
+            spib1spib2 = spib1spib2[cell_skip:]
+            if not len(spib1spib2) or spib1spib2.shape[1] != 2:
+                raise ValueError(f"Expected nonempty 2D SPIB representations for trajectory {k}")
 
         # protein-only for rg/dssp/e2e
         t = t_sub.atom_slice(t_sub.topology.select(prot_selection))
         # align frame counts (use the min); warn on mismatch
         n = min(t.n_frames, len(spib1spib2), len(spib_label))
         if not (t.n_frames == len(spib1spib2) == len(spib_label)):
-            print(f"[ref] NOTE T={temp} center={center}: frame counts differ "
+            print(f"[ref] NOTE NaCl={salt} mM center={center}: frame counts differ "
                   f"(MD {t.n_frames}, spib {len(spib1spib2)}, labels {len(spib_label)}) "
                   f"-> using first {n}")
         t = t[:n]
@@ -431,23 +389,27 @@ def main():
         e2e = md.compute_distances(t, [[ca[0], ca[-1]]])[:, 0] if len(ca) >= 2 else np.full(n, np.nan)
         dssp = md.compute_dssp(t, simplified=False)          # (n, n_res) 8-state codes
 
-        reference.setdefault(temp, {})[center] = {
+        reference.setdefault(salt, {})[center] = {
             "rg": rg[:n], "e2e": e2e[:n], "asph": asph[:n],
             "dssp": dssp[:n],
             "spib1": spib1spib2[:n, 0], "spib2": spib1spib2[:n, 1],
             "spib_label": spib_label[:n],
             "_traj": traj_f, "_top": top_f, "_top_selection": top_selection,
-            "_frame": np.arange(n),
+            "_frame": np.arange(n) + cell_skip,
+            "_temperature_K": scan["temperature_K"], "_spib_prefix": os.path.basename(prefix),
+            "_spib_traj": k, "_standardized": not a.raw_latents,
         }
-        print(f"[ref] T={temp} center={center}: {n} frames")
+        print(f"[ref] NaCl={salt} mM center={center}: {n} frames")
 
     # ---- standardize the latents -----------------------------------------
     # The scaler is the TRAINING reference's pooled mean and std. A
     # validation reference reuses it instead of computing its own: two
     # scalers would put the two ensembles in two coordinate systems while
     # labelling both SPIB_1 and SPIB_2.
+    if not reference:
+        raise ValueError("No reference trajectories available")
+    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     if not a.raw_latents:
-        import json
         if a.scaler_from:
             sp = os.path.splitext(a.scaler_from)[0] + "_scaler.json"
             if not os.path.isfile(sp):
@@ -469,7 +431,7 @@ def main():
                 np.column_stack([reference[T][c]["spib1"],
                                  reference[T][c]["spib2"]])
                 for T in reference for c in reference[T]])
-            mean, std = pooled.mean(axis=0), pooled.std(axis=0)
+            mean, std = pooled.mean(axis=0, dtype=np.float64), pooled.std(axis=0, dtype=np.float64)
             std[std == 0] = 1.0
             print(f"[ref] scaler from this reference: "
                   f"mean {mean.round(4)} std {std.round(4)}")
@@ -486,11 +448,10 @@ def main():
                        if a.scaler_from else "self"}, fh, indent=1)
         print(f"[ref] wrote {sp_out}")
 
-    os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     with open(out, "wb") as fh:
         pickle.dump(reference, fh)
-    ntemp = len(reference); ntraj = sum(len(v) for v in reference.values())
-    print(f"[ref] wrote {out}  ({ntemp} temps, {ntraj} trajectories, format 1)")
+    nsalt = len(reference); ntraj = sum(len(v) for v in reference.values())
+    print(f"[ref] wrote {out}  ({nsalt} concentrations, {ntraj} trajectories, format 1)")
 
 
 if __name__ == "__main__":

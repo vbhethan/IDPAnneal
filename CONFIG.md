@@ -265,7 +265,7 @@ to real structures by nearest-neighbour matching against the MD reference.
 **Reference build** (`training.pkl` / `validation.pkl`)
 | Key | Meaning |
 |-----|---------|
-| `md_layout` | How the MD is stored: `framework` (per-temperature subdirectories) or `legacy`. |
+| `md_layout` | Salt scans use `framework` with one topology per `rep_<center>/S_<mM>/`. |
 | `traj_name` | Production trajectory filename. |
 | `topology` | Topology filename. |
 | `md_selection` | Selection that matches the trajectory atom count. |
@@ -277,17 +277,16 @@ to real structures by nearest-neighbour matching against the MD reference.
 | Key | Meaning |
 |-----|---------|
 | `seeds` | Which trained TM seed models to sample (the same seeds used in training). One output pickle per seed. |
-| `num_samples` | Samples to generate per temperature. |
+| `num_samples` | Samples to generate per salt concentration. |
 | `sample_batch_size` | Generation batch size. |
 | `control_strength` | Conditioning strength during sampling. |
-| `sample_temperatures` | Temperatures to generate at. Omit to use the MD training temperatures; add more to interpolate/extrapolate. |
-| `sample_pressures` | Pressures to generate at (single value for constant-pressure data). |
+| `sample_salts` | Added NaCl concentrations (mM), e.g. `[0, 12.5, 50]`. Defaults to each seed's training concentrations. The tilt always uses the saved training range. |
 
 **Backmapping**
 | Key | Meaning |
 |-----|---------|
 | `backmap_max_distance` | Latent-space acceptance cutoff. A generated sample is accepted if its nearest reference frame is within this distance. |
-| `emit_structures` | If true, also write the matched frames as a structure trajectory per temperature. |
+| `emit_structures` | If true, also write the matched frames as a protein-only trajectory per salt concentration. |
 
 ---
 
@@ -298,4 +297,4 @@ The keys most often changed per system:
 - **AMINO**: `cv_target` (feature count), `amino_n` (order-parameter count)
 - **SPIB**: `dt` (lag/timescale), `d` (latent dimension), `beta` (compression → number of states)
 - **TM**: `epochs`, `fixed_prior_variance`, `salt_tilt_min`/`max`, `model_dim`
-- **Generation**: `sample_temperatures` (which temperatures to generate), `num_samples`, `backmap_max_distance`
+- **Generation**: `sample_salts` (added NaCl in mM), `num_samples`, `backmap_max_distance`

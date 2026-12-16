@@ -1,8 +1,8 @@
 # IDPAnneal
 
-> This branch replaces the original multi-temperature MD step with a fixed-temperature [NaCl scan](multitemp_aamd/README.md). AMINO, SPIB and ThermoMaps training support the salt scan. Stage 5 still expects temperature scans and needs to be updated.
+> This branch replaces the original multi-temperature MD step with a fixed-temperature [NaCl scan](multitemp_aamd/README.md). Modules 3–5 support salt-conditioned training, sampling and backmapping.
 
-IDPAnneal is an end-to-end framework for predicting temperature-dependent,
+IDPAnneal is an end-to-end framework for predicting salt-dependent,
 state-resolved ensembles of intrinsically disordered proteins (IDPs). The
 workflow has five stages:
 
@@ -12,20 +12,16 @@ workflow has five stages:
    energy landscape. New methods can be added to the suite.
 2. **Clustering** — the structures are clustered into a compact set of
    representative conformations.
-3. **Multi-temperature MD** — each representative seeds short all-atom MD
-   simulations at several temperatures, broadening access to poorly sampled
-   basins and providing the thermodynamic contrast needed to learn
-   temperature-dependent state populations.
+3. **All-atom MD** — each representative seeds simulations at several added
+   NaCl concentrations and one shared temperature.
 4. **Learning thermodynamics** — features from these simulations train SPIB,
    which identifies the metastable states and the slow degrees of freedom; the
    generative model (Thermodynamic Maps, TM) is then trained in this
    low-dimensional latent space rather than in high-dimensional coordinates,
    for efficiency.
-5. **Generation + backmapping** — the trained TM model generates samples at
-   arbitrary temperatures, which are backmapped to fully atomistic structures,
-   yielding thermodynamically weighted, state-resolved ensembles at
-   out-of-distribution temperatures and enhancing sampling at the training
-   temperatures.
+5. **Generation + backmapping** — ThermoMaps samples the latent distribution
+   at requested NaCl concentrations. Each accepted sample takes the protein
+   coordinates and properties of its closest training frame.
 
 The underlying TM model (exponentially tilted Thermodynamic Maps) also supports
 pressure and chemical potential, so the framework extends to other environmental
@@ -34,7 +30,7 @@ for backmapping.
 
 ![IDPAnneal workflow](docs/fig1_idpanneal.png)
 
-*The IDPAnneal workflow: (A) build an initial conformation pool (CG-MD + AF2-rMSA),
+*The original temperature-based IDPAnneal workflow: (A) build an initial conformation pool (CG-MD + AF2-rMSA),
 (B) select representative structures by clustering, (C) run multi-temperature
 all-atom MD, (D) learn the thermodynamics (AMINO feature reduction, SPIB latent
 space, Thermodynamic Maps generative model), (E) generate atomistic ensembles at
@@ -50,12 +46,12 @@ sequence
   |
   v  (2) clustering                         representative initial structures
   |
-  v  (3) multi-temperature all-atom MD      equilibrium sampling across temperatures
+  v  (3) fixed-temperature all-atom MD      sampling across NaCl concentrations
   |
   v  (4) learning thermodynamics            order parameters -> reaction coordinate
   |          AMINO -> SPIB -> ThermoMaps     -> metastable states -> generative model
   |
-  v  (5) generation and backmapping         new ensembles at any temperature,
+  v  (5) generation and backmapping         ensembles at requested NaCl concentrations,
              sample -> backmap                mapped back to structures
 ```
 
@@ -63,7 +59,7 @@ sequence
 |---|--------|-------|--------|
 | 1 | `conformation_pool_generation` | sequence | diverse conformational pool |
 | 2 | `clustering` | pool | representative initial structures |
-| 3 | `multitemp_aamd` | initial structures | multi-temperature all-atom MD |
+| 3 | `multitemp_aamd` | initial structures | all-atom MD across NaCl concentrations |
 | 4 | `learning_thermodynamics` | MD trajectories | reaction coordinate, states, generative model |
 | 5 | `generation_and_backmapping` | generative model | generated + backmapped ensembles |
 
@@ -83,7 +79,7 @@ runs/<system>/<run_id>/
   conformation_pool/
   clustering/
   multitemp_aamd/
-  learning_thermodynamics/   amino/  spib/  tm/
+  learning_thermodynamics/   amino/  spib/  tm_seed<seed>/
   generation_and_backmapping/
 ```
 
@@ -94,7 +90,7 @@ module defaults when the run is created and edited to tune that run:
 runs/<system>/<run_id>/
   config/                    per-run stage configs (edit these)
   conformation_pool/  clustering/  multitemp_aamd/
-  learning_thermodynamics/   amino/  spib/  tm/
+  learning_thermodynamics/   amino/  spib/  tm_seed<seed>/
   generation_and_backmapping/
 ```
 
@@ -229,7 +225,7 @@ sbatch runs/MyProtein/$ID/multitemp_aamd/prep_array.sl        # GROMACS prep; se
 multitemp_aamd/launch_campaign.sh $RUN --run-id $ID           # submit + resume production
 multitemp_aamd/join_trajectories.sh $RUN --run-id $ID --train # traj_train.nc (then without --train for traj_joined.nc)
 
-# 4. learning thermodynamics (temperature data only)
+# 4. learning thermodynamics (NaCl scan)
 learning_thermodynamics/amino/run_amino.sh   $RUN --run-id $ID             # AMINO
 learning_thermodynamics/spib/run_spib.sh     $RUN --run-id $ID             # SPIB: trains every lag under screening_dt/
 learning_thermodynamics/spib/promote_spib.sh $RUN --run-id $ID --from screening_dt/dt_10   # choose one
@@ -287,7 +283,7 @@ complete reference; the keys most often tuned per system are:
 - **SPIB** — the lag time, latent dimension, and information-bottleneck strength
   (which sets the number of metastable states)
 - **ThermoMaps** — training epochs, fixed prior variance and salt tilt range
-- **Generation** — which temperatures to generate at and how many samples
+- **Generation** — which salt concentrations to generate at and how many samples
 
 
 ## References

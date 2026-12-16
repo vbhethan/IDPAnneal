@@ -4,15 +4,15 @@
 # spib_dir: runs/<system>/<run_id>/learning_thermodynamics/spib   (tm_manifest.json, SPIB/)
 # spib_prefix: "b=0.0001"      # which SPIB run to read when a lag/beta
 #                              # scan left several in spib/SPIB/
-# tm_dir:   runs/<system>/<run_id>/learning_thermodynamics/tm     (models/, run_metadata.pt)
-# md_root:  runs/<system>/<run_id>/multitemp_aamd                 (rep_<i>/T_<T>/)
+# tm_dir:   runs/<system>/<run_id>/learning_thermodynamics/tm_seed<seed> (models/, run_metadata.pt)
+# md_root:  runs/<system>/<run_id>/multitemp_aamd                 (rep_<i>/S_<mM>/)
 
 # --- reference (training.pkl) build ---
-md_layout: framework            # framework (rep_<i>/T_<T>/) | legacy (rep_<i>/openmm_<T>/)
+md_layout: framework            # framework (rep_<i>/S_<mM>/)
 traj_name: "traj_train.nc"      # the training window; --validation uses
 validation_traj_name: "traj_joined.nc"   # this instead (module 3
-                                # join_trajectories.sh); falls back to raw traj*.nc
-topology: "system.gro"          # per-T for framework runs; rep-level for legacy (start_sys.pdb)
+                                # join_trajectories.sh)
+topology: "system.gro"          # local to each rep_<i>/S_<mM>/
 md_selection: "not water"       # subset the topology to match the stripped .nc atom count
 protein_selection: "protein"    # atoms kept for rg/dssp/e2e
 rg_atoms: all                   # all | CA (module 2 reports CA-only Rg)
@@ -22,17 +22,16 @@ keep_frames: 4000               # cap per traj to align with SPIB (200 ns); null
 
 # --- generation (sample_tm) ---
 seeds: [42]                     # which trained TM seed models to sample (same as training)
-num_samples: 100000             # per temperature
+num_samples: 100000             # per concentration
 sample_batch_size: 250
 control_strength: 1.0
-# temperatures: default = the 6 MD training temps; user can add more, e.g.:
-# sample_temperatures: [280, 290, 300, 310, 320, 330, 340, 360, 380, 400, 420, 440, 460]
-sample_pressures: [0]
+# Added NaCl in mM. Omit to sample each seed's retained training concentrations.
+# sample_salts: [0, 12.5, 50, 100, 150]
 
 # --- backmapping ---
-backmap_max_distance: 0.05      # latent-space acceptance cutoff, in units of the reference latent std
-emit_structures: false          # also write matched frames as a trajectory per temp
+backmap_max_distance: 0.05      # latent-space acceptance cutoff, in units of the TM training latent std
+emit_structures: false          # also write matched frames as a trajectory per concentration
 
 # --- validation.pkl (build_reference --project-spib) ---
-# amino_features:    <spib_dir>/spib_inputs/amino_selected_features.pkl   (default)
-# amino_scaling_dir: <spib_dir>/spib_inputs                              (default)
+# amino_features:    <amino_dir>/spib_inputs/amino_selected_features.pkl   (default)
+# amino_scaling_dir: <amino_dir>/spib_inputs                              (default)

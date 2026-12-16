@@ -37,7 +37,6 @@ RUN_ID="$("$MM" run -p "$ENV" python "$HELPER" resolve-run-id "$RUN_YAML" "$CLI_
 CFG="$RUNS/$NAME/$RUN_ID/config/generation.yaml"
 [ -f "$CFG" ] || { echo "ERROR: missing $CFG (initialise this run with init_run.sh)"; exit 1; }
 BASE="$RUNS/$NAME/$RUN_ID"
-SPIB_DIR="$BASE/learning_thermodynamics/spib"
 OUT="$BASE/generation_and_backmapping"
 mkdir -p "$OUT"
 record_config "$CFG" "$OUT/generation.used.yaml"
@@ -56,11 +55,14 @@ SEEDS="$(y seeds)"; [ -n "$SEEDS" ] || SEEDS=42
 [ -n "$CLI_SEEDS" ] && SEEDS="$CLI_SEEDS"
 echo "    seeds: $SEEDS"
 NSAMP="$(y num_samples)"; SBS="$(y sample_batch_size)"; CS="$(y control_strength)"
-STEMPS="$(y sample_temperatures)"; SPRESS="$(y sample_pressures)"
-if [ -z "$STEMPS" ]; then
-  STEMPS="$("$MM" run -p "$ENV" python -c "import json;d=json.load(open('$SPIB_DIR/tm_manifest.json'));print(' '.join(str(t) for t in sorted(set(e['temp'] for e in d['trajectories']))))")"
+SALTS="$(y sample_salts)"
+SALT_ARGS=()
+if [ -n "$SALTS" ]; then
+  read -r -a SALT_ARGS <<< "$SALTS"
+  SALT_ARGS=( --sample-salts "${SALT_ARGS[@]}" )
+elif [ -n "$(y sample_temperatures)" ]; then
+  echo "Replace sample_temperatures with sample_salts (mM) in generation.yaml"; exit 1
 fi
-[ -n "$SPRESS" ] || SPRESS=0
 export PYTHONPATH="$TMPKG/src"
 export TM_PKG_DIR="$TMPKG"
 for SEED in $SEEDS; do
@@ -71,7 +73,7 @@ for SEED in $SEEDS; do
   "$MM" run -p "$ENV" python "$MODULE/sample_tm.py" \
     --metadata "$TM_DIR/outputs/training/run_metadata.pt" \
     --model-dir "$TM_DIR/models" \
-    --sample-temperatures $STEMPS --sample-pressures $SPRESS \
+    "${SALT_ARGS[@]}" \
     --num-samples "$NSAMP" --sample-batch-size "$SBS" --control-strength "$CS" \
     --output-dir "$SAMP"
 done

@@ -3,26 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import torch
 from tqdm.auto import tqdm
 
-import os
-import sys
-# the shared thermodynamic-maps package: src/ (tm.*) + runfile/ (train_tm) live in
-# module 4. PYTHONPATH carries src/; add runfile/ so train_tm imports here too.
-_TM_PKG = os.environ.get("TM_PKG_DIR")
-if _TM_PKG:
-    sys.path.insert(0, os.path.join(_TM_PKG, "src"))
-    sys.path.insert(0, os.path.join(_TM_PKG, "runfile"))
-
+from salt_scan import sample_conditions, salt_label
 from tm.core.diffusion_model import DiffusionSampler
-from tm.core.loader import scale_pressure, scale_temperature
-
 from train_tm import build_components, seed_everything
 
 
@@ -33,23 +23,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--metadata",
         type=Path,
-        default=Path("outputs/original_training/run_metadata.pt"),
+        default=Path("outputs/training/run_metadata.pt"),
     )
     parser.add_argument("--model-dir", type=Path, default=Path("models"))
-    parser.add_argument(
-        "--sample-temperatures",
-        type=float,
-        nargs="+",
-        required=True,
-    )
-    parser.add_argument(
-        "--sample-pressures",
-        type=float,
-        nargs="+",
-        required=True,
-    )
+    parser.add_argument("--sample-salts", type=float, nargs="+",
+                        help="Added NaCl (mM). Defaults to this seed's training concentrations.")
     parser.add_argument("--num-samples", type=int, default=100_000)
-    parser.add_argument("--sample-batch-size", type=int, default=2_50)
+    parser.add_argument("--sample-batch-size", type=int, default=250)
     parser.add_argument("--control-strength", type=float, default=1.0)
     parser.add_argument("--likelihood", action="store_true")
     parser.add_argument("--n-noise-vecs", type=int, default=4)
@@ -74,6 +54,7 @@ def run(args: argparse.Namespace) -> None:
         map_location="cpu",
         weights_only=False,
     )
+    conditions = sample_conditions(metadata, args.sample_salts)
     model_args = SimpleNamespace(
         model_dim=int(metadata["model_dim"]),
         num_resolutions=int(metadata["num_resolutions"]),
@@ -101,67 +82,27 @@ def run(args: argparse.Namespace) -> None:
         sample_dir=args.output_dir,
     )
 
-    training_temperatures = np.asarray(
-        metadata["physical_temperatures"],
-        dtype=np.float64,
-    )
-    training_pressures = np.asarray(
-        metadata["training_pressures"],
-        dtype=np.float64,
-    )
-    sample_temperatures = np.asarray(
-        args.sample_temperatures,
-        dtype=np.float64,
-    )
-    sample_pressures = np.asarray(args.sample_pressures, dtype=np.float64)
-    scaled_temperatures = scale_temperature(
-        sample_temperatures,
-        float(training_temperatures.min()),
-        float(training_temperatures.max()),
-        float(metadata["scaled_temperature_min"]),
-        float(metadata["scaled_temperature_max"]),
-    )
-    scaled_pressures = scale_pressure(
-        sample_pressures,
-        float(training_pressures.min()),
-        float(training_pressures.max()),
-    )
-
     num_batches = math.ceil(args.num_samples / args.sample_batch_size)
-    for physical_temperature, scaled_temperature in zip(
-        sample_temperatures,
-        scaled_temperatures,
-    ):
-        for physical_pressure, scaled_pressure in zip(
-            sample_pressures,
-            scaled_pressures,
-        ):
-            for batch_index in tqdm(
-                range(num_batches),
-                desc=(
-                    f"Sampling T={physical_temperature:g}, "
-                    f"P={physical_pressure:g}"
-                ),
-            ):
-                batch_size = min(
-                    args.sample_batch_size,
-                    args.num_samples
-                    - batch_index * args.sample_batch_size,
-                )
-                sampler.sample_batch(
-                    x0="prior",
-                    mode="reverse",
-                    gamma=args.control_strength,
-                    batch_size=batch_size,
-                    pressures=float(scaled_pressure),
-                    temperatures=float(scaled_temperature),
-                    likelihood=args.likelihood,
-                    n_noise_vecs=args.n_noise_vecs,
-                    save_prefix="samples",
-                    save_idx=batch_index,
-                    physical_temperature=float(physical_temperature),
-                    physical_pressure=float(physical_pressure),
-                )
+    args.output_dir.mkdir(parents=True, exist_ok=True)
+    # Record only this invocation's batches so reruns can use smaller grids.
+    index = args.output_dir / "samples.json"
+    index.write_text(json.dumps({"complete": False}))
+    for condition in conditions:
+        salt = condition["salt_mM"]
+        sampler.sample_dir = args.output_dir / f"S_{salt_label(salt)}"
+        for i in tqdm(range(num_batches), desc=f"Sampling NaCl {salt_label(salt)} mM"):
+            size = min(args.sample_batch_size, args.num_samples - i * args.sample_batch_size)
+            sampler.sample_batch(
+                x0="prior", mode="reverse", gamma=args.control_strength, batch_size=size,
+                pressures=condition["mean"], temperatures=condition["variance"],
+                likelihood=args.likelihood, n_noise_vecs=args.n_noise_vecs,
+                save_prefix="samples", save_idx=i,
+            )
+    index.write_text(json.dumps({
+        "complete": True, "conditions": conditions, "num_batches": num_batches,
+        "num_samples": args.num_samples, "temperature_K": metadata["temperature_K"],
+        "seed": metadata["seed"], "file_prefix": metadata["file_prefix"],
+    }, indent=2) + "\n")
 
 
 def main() -> None:

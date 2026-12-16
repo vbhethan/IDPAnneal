@@ -56,15 +56,15 @@ Restarts write successive traj<N>.nc; `join_trajectories.sh` stitches them into
 learning_thermodynamics/
   amino/   selected order parameters + colvar_<i>_<T>.npy + scaling
   spib/    reaction coordinate, metastable states, tm_manifest.json, SPIB/
-  tm/      models/ + outputs/training/run_metadata.pt   (the module-4 -> 5 contract)
+  tm_seed<seed>/  models/ + outputs/training/run_metadata.pt   (the module-4 -> 5 contract)
 ```
 
 **Module 5 — generation_and_backmapping/** (generated + backmapped ensembles)
 ```
 generation_and_backmapping/
   training.pkl                        (MD reference: observables + RC values)
-  idpanneal_<seed>.pkl                (generated, backmapped ensemble per temperature)
-  samples_seed<seed>/                 (generated latent samples)
+  idpanneal_<seed>.pkl                (generated, backmapped ensemble per added NaCl concentration in mM)
+  samples_seed<seed>/                 (samples.json + S_<mM>/samples_idx=<i>.npz)
 ```
 
 ## Collision policy
